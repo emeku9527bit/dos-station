@@ -2,20 +2,11 @@
 #ifndef ELF_DOS_APP_NATIVE_V2_IO_H
 #define ELF_DOS_APP_NATIVE_V2_IO_H
 
-/* Select the target SDK. Both wire schemas generate the records used here. */
-#ifdef BSD32_V2
 #include <bsd/native32_v2.h>
 #define NATIVE_V2_RECORD(name) struct bsd32_v2_##name
 #define NATIVE_V2_CONST(name) BSD32_V2_##name
 #define NATIVE_V2_HEADER(name) BSD32_V2_HEADER(NATIVE_V2_RECORD(name))
 #define native_v2_call bsd32_v2_call
-#else
-#include <bsd/native64_v2.h>
-#define NATIVE_V2_RECORD(name) struct bsd64_v2_##name
-#define NATIVE_V2_CONST(name) BSD64_V2_##name
-#define NATIVE_V2_HEADER(name) BSD64_V2_HEADER(name)
-#define native_v2_call bsd64_v2_call
-#endif
 
 #define ERR(name) (-(int32_t)NATIVE_V2_CONST(ERROR_##name))
 

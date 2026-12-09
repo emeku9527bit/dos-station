@@ -1,28 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause
-"""Generate the checked Native32 or Native64 wire from the common catalogue subset."""
+"""Generate the checked Native32 packet ABI."""
 import csv
 import json
 from pathlib import Path
 import sys
 
-args = sys.argv[1:]
-native64 = args[:1] == ["--native64"]
-registry, schema, output = map(Path, args[1:] if native64 else args)
+registry, schema, output = map(Path, sys.argv[1:])
 with registry.open(newline='', encoding='utf-8') as file:
     ids = {row['name']: int(row['number'], 16) for row in csv.DictReader(file)}
 design = json.loads(schema.read_text())
 groups = ('display', 'clock', 'process', 'console_wait', 'code_publish')
-if native64:
-    service_sets = {'SERVICES': design['native64']['services']}
-else:
-    service_sets = {'SERVICES': list(design['calls'])}
-    service_sets.update({f'{group.upper()}_SERVICES': list(design[group]['calls']) for group in groups})
+service_sets = {'SERVICES': list(design['calls'])}
+service_sets.update({f'{group.upper()}_SERVICES': list(design[group]['calls']) for group in groups})
 for kind in ('constants', 'records', 'calls'):
     for group in groups:
         design[kind].update(design[group][kind])
-    if native64:
-        design[kind].update(design['native64'][kind])
 fields = {'u32': ('uint32_t', 4), 'u64': ('uint64_t', 8), 'i32': ('int32_t', 4), 'i64': ('int64_t', 8),
           'bytes16': ('unsigned char', 16)}
 header = ['/* Generated from abi/native32-v2.json and abi/syscalls.csv. */',
@@ -64,7 +57,4 @@ for label, services in service_sets.items():
         header.append(f'    X({name.upper()}, {sizes[request]}u, {sizes[reply]}u, {limit}u)' +
                       (' ' + chr(92) if i+1 < len(services) else ''))
 header += ['#endif', '']
-wire = '\n'.join(header)
-if native64:
-    wire = wire.replace('BSD32_V2', 'BSD64_V2').replace('bsd32_v2_', 'bsd64_v2_')
-output.write_text(wire)
+output.write_text('\n'.join(header))
