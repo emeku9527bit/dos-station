@@ -1,0 +1,4 @@
+{
+  global: bsd32_gc_init; bsd32_gc_init_sized; GC_malloc; GC_malloc_atomic; GC_gcollect;
+  local: *;
+};
