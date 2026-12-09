@@ -50,4 +50,5 @@ audit: $(ISO)
 	$(PYTHON) tools/station_media.py audit "$(XORRISO)" "$(ISO)"
 
 test: audit
+	$(PYTHON) tools/test_station_media.py
 	$(PYTHON) tools/test_station.py "$(QEMU)" "$(ISO)"

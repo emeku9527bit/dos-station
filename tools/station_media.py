@@ -26,6 +26,7 @@ CONFIG = {
     'DESKTOP.CFG': b'autostart=start\n',
 }
 ISO_DATE = '2026010100000000'
+ISO_BLOCK_BYTES = 2048
 TRUST_FILE = 'ELFTRUST.LST'
 TRUST_MODE = 'ElfTrustmode=manual'
 
@@ -125,6 +126,28 @@ def create_iso(xorriso, boot, kernel, fallback, output):
         staged.replace(output)
 
 
+def audit_boot_catalog(report, iso, boot):
+    lines = report.splitlines()
+    entries = [line.partition(':')[2].split() for line in lines
+               if line.startswith('El Torito boot img :')]
+    if (len(entries) != 1 or len(entries[0]) != 8 or
+            entries[0][:4] != ['1', 'BIOS', 'y', 'fd1.4']):
+        raise ValueError('expected one 1.44 MiB El Torito BIOS image')
+
+    paths = [line.partition(':')[2].split() for line in lines
+             if line.startswith('El Torito img path :')]
+    if paths != [['1', '/BOOT.IMG']]:
+        raise ValueError('El Torito BIOS entry must reference /BOOT.IMG')
+
+    lba = int(entries[0][-1])
+    if lba <= 0:
+        raise ValueError('invalid El Torito boot image LBA')
+    with iso.open('rb') as image:
+        image.seek(lba * ISO_BLOCK_BYTES)
+        if image.read(len(boot)) != boot:
+            raise ValueError('El Torito boot image differs from /BOOT.IMG')
+
+
 def audit(xorriso, iso):
     with TemporaryDirectory() as work:
         temporary = Path(work)
@@ -133,16 +156,13 @@ def audit(xorriso, iso):
             [xorriso, '-abort_on', 'FAILURE', '-indev', iso, '-report_el_torito', 'plain',
              '-osirrox', 'on', '-extract', '/', tree],
             check=True, text=True, capture_output=True)
-        boot_images = [line.split() for line in result.stdout.splitlines()
-                       if line.startswith('El Torito boot img')]
-        if len(boot_images) != 1 or boot_images[0][6:9] != ['BIOS', 'y', 'fd1.4']:
-            raise ValueError(f'expected one 1.44 MiB El Torito BIOS image: {boot_images}')
         if {path.name for path in tree.iterdir()} != {'BOOT.IMG', *NOTICES}:
             raise ValueError('unexpected ISO root inventory')
         for name, source in NOTICES.items():
             if (tree / name).read_bytes() != source.read_bytes():
                 raise ValueError(f'{name}: missing or altered ISO notice')
         boot = (tree / 'BOOT.IMG').read_bytes()
+        audit_boot_catalog(result.stdout, iso, boot)
         files = read_application_volume(application_volume(boot), temporary)
         app_inventory(files)
         for name in sorted(APPLICATIONS + LIBRARIES):

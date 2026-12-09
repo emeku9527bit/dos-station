@@ -7,7 +7,7 @@ DOS Station was reviewed at `6c8fecc61a7e03f0d628aeaa1e379e79f72847dc`.
 | --- | --- | --- |
 | Identify the source snapshot and verify the selected Picolibc files and shipped notices | SRC-003, SRC-007, SRC-008 | Verified |
 | Produce the same CD in two clean builds with the same tools | TEST-002, TEST-005 | Verified |
-| Require the El Torito entry to reference the audited `BOOT.IMG` | BOOT-007, TEST-002 | Open |
+| Require the El Torito entry to reference the audited `BOOT.IMG` | BOOT-007, TEST-002 | Verified |
 | Boot the diagnostic profile on an emulated or physical 386 | BOOT-005, TEST-003 | Open |
 
 ## Source and licenses
@@ -54,3 +54,17 @@ The FAT16 audit found five Native32 applications and two Native32 shared
 libraries, plus the configuration and notices required by the release policy.
 The inventory includes `DESKTOP.ELF` and `DESKTOP.CFG` with `autostart=start`.
 The two clean-build results cover compilation and media inspection.
+
+## El Torito validation
+
+`tools/station_media.py` requires a single bootable BIOS floppy entry with a
+catalog path of `/BOOT.IMG`. It compares the raw extent at the catalog LBA
+with the file extracted for the Kernel32 manifest and FAT16 audit. This check
+runs during image creation and in `make audit`.
+
+`gmake -s -j4 BUILD=<output-directory> test` passed on the candidate with the
+Native32 trust stage from `77d3726`. The four host tests exercised the catalog
+checks for the correct extent, the boot entry, the path and inconsistent data.
+QEMU 11.1.3 with SeaBIOS booted the CD on `486` and `qemu32`. It verified the
+Desktop exit status and framebuffer, the serial shell and explicit SHA-256
+approval, including refusal after a shipped executable changed.
