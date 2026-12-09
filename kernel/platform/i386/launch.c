@@ -7,6 +7,7 @@
 #include "dos16.h"
 #endif
 #ifdef K32_SHELL
+#include "console.h"
 #include "shell_serial.h"
 #endif
 #if K32_OHCI_TEST == 7
@@ -20,7 +21,7 @@
 #if K32_XHCI_TEST == 14
 static bool reset_console_input(void)
 {
-    bool serial = k32_serial_reset_input();
+    bool serial = k32_console_reset_input();
     bool keyboard = x86_xhci_console_discard();
     return serial || keyboard;
 }
@@ -28,7 +29,7 @@ static bool reset_console_input(void)
 #ifdef K32_PROCESSES
 static int console_input_state(void)
 {
-    int serial = k32_serial_input_state();
+    int serial = k32_console_input_state();
     if (!serial || x86_xhci_console_pending()) return 0;
     return x86_xhci_console_active() ? K32_SERIAL_EMPTY : serial;
 }
@@ -59,17 +60,22 @@ static void release(struct k_pmm *pmm, uint64_t pa, size_t pages)
 {
     if (k_pages_free(pmm,pa,pages)) __builtin_trap();
 }
-static int mount_volume(struct k_block *disk)
+static size_t volume_pages(void)
+{
+    size_t volume_bytes = sizeof(*volume);
+#if defined(K32_FAT16_JOURNAL) && defined(K32_DOS16)
+    volume_bytes += sizeof(struct k_fat_directory_cache);
+#endif
+    return pages_for(volume_bytes);
+}
+
+static int mount_volume(struct k_block *disk, bool keep_previous)
 {
     if (!disk) return K_ENODEV;
 #ifndef K32_FAT16_JOURNAL
     if (!disk->read_only) return K_EINVAL;
 #endif
-    size_t volume_bytes = sizeof(*volume);
-#if defined(K32_FAT16_JOURNAL) && defined(K32_DOS16)
-    volume_bytes += sizeof(struct k_fat_directory_cache);
-#endif
-    size_t pages = pages_for(volume_bytes);
+    size_t pages = volume_pages();
     uint64_t pa;
     int e = k_pages_alloc(memory,pages,&pa);
     if (e) return e;
@@ -89,7 +95,7 @@ static int mount_volume(struct k_block *disk)
         release(memory,pa,pages);
         return e;
     }
-    if (volume) release(memory, volume_allocation, pages);
+    if (volume && !keep_previous) release(memory, volume_allocation, pages);
     volume = fs;
     volume_allocation = pa;
     return K_OK;
@@ -101,14 +107,14 @@ int k32_volume_init(struct k_pmm *pmm,const struct k_hal *platform,struct k_bloc
     if (!pmm || !platform) return K_EINVAL;
     memory = pmm;
     hal = platform;
-    return mount_volume(disk);
+    return mount_volume(disk, false);
 }
 
 int k32_volume_replace(struct k_block *disk)
 {
     if (!memory || !hal) return K_ENODEV;
     if (launching || k32_user_active()) return K_EBUSY;
-    return mount_volume(disk);
+    return mount_volume(disk, false);
 }
 #ifdef K32_SHELL
 int k32_volume_list(uint32_t index,char name[13],uint32_t *size)
@@ -300,7 +306,7 @@ static struct k32_native native_app(struct k_image *owned, struct k32_v2_process
 #if K32_XHCI_TEST == 14
     native.console_input_state = console_input_state;
 #else
-    native.console_input_state = k32_serial_input_state;
+    native.console_input_state = k32_console_input_state;
 #endif
 #endif
 #ifdef K32_SHELL
@@ -308,7 +314,7 @@ static struct k32_native native_app(struct k_image *owned, struct k32_v2_process
 #if K32_XHCI_TEST == 14
     native.reset_console_input = reset_console_input;
 #else
-    native.reset_console_input = k32_serial_reset_input;
+    native.reset_console_input = k32_console_reset_input;
 #endif
 #endif
     return native;
@@ -444,7 +450,8 @@ void k32_child_release(struct k32_child *child)
 }
 #endif
 
-int k32_launch(const struct k32_launch_request *request,struct k32_launch_result *result)
+static int launch(const struct k32_launch_request *request, struct k32_launch_result *result,
+                  struct k_fat *boot_source)
 {
     if (!result || !request) return K_EINVAL;
     *result = (struct k32_launch_result){0};
@@ -455,7 +462,7 @@ int k32_launch(const struct k32_launch_request *request,struct k32_launch_result
     struct launch_source stage = {.pmm = memory, .platform = hal};
     switch (*path) {
     case 'B': case 'b':
-        stage.fat = volume;
+        stage.fat = boot_source ? boot_source : volume;
         break;
 #if K32_OHCI_TEST == 7
     case 'C': case 'c':
@@ -531,3 +538,25 @@ finish:
     launching = false;
     return e;
 }
+
+int k32_launch(const struct k32_launch_request *request, struct k32_launch_result *result)
+{
+    return launch(request, result, NULL);
+}
+
+#ifdef K32_RELEASE_MEDIA
+int k32_launch_boot(const struct k32_launch_request *request, struct k_block *external,
+                    struct k32_launch_result *result)
+{
+    if (!volume) return K_ENODEV;
+    if (launching || k32_user_active()) return K_EBUSY;
+    struct k_fat *boot = volume;
+    const uint64_t allocation = volume_allocation;
+    /* Run the shell from the trusted boot volume, with B: as its data volume. */
+    if (external && mount_volume(external, true))
+        k_log(hal, "External B: mount failed. Using the boot volume.\n");
+    int error = launch(request, result, boot);
+    if (boot != volume) release(memory, allocation, volume_pages());
+    return error;
+}
+#endif

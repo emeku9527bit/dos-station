@@ -2,9 +2,8 @@
 #include <bsd/startup32.h>
 #include "../native_v2_directory.h"
 #include "../../sdk/common/path/associations.h"
+#include "../../sdk/common/path/command_history.h"
 #include "../../sdk/common/path/command_line.h"
-
-enum { COMMAND_LINE_BYTES = 127 };
 
 static const char open_usage[] = "Usage: OPEN [DRIVE:\\]NAME.EXT\n";
 static const char run_usage[] = "Usage: RUN [drive:\\]NAME.EXT [ARG ...]\n";
@@ -327,6 +326,9 @@ static int read_key(uint64_t console, unsigned char *key)
 static int prompt(uint64_t console)
 {
     static struct bsd_command_line line;
+    static struct command_history history;
+    enum command_escape escape = COMMAND_TEXT;
+    unsigned history_distance = 0;
     bool exiting = false, overflow = false;
     int status = write_text(console, "COMMAND.ELF READY\nCMD> ");
     while (!status && !exiting) {
@@ -335,9 +337,32 @@ static int prompt(uint64_t console)
         if (input == ERR(IO) || (!input && key >= 128)) {
             line.discard = true;
             line.after_cr = false;
+            escape = COMMAND_TEXT;
             continue;
         }
         if (input) return input;
+        int decoded = command_input_key(&escape, key);
+        if (!decoded) continue;
+        if (decoded == COMMAND_KEY_UP) {
+            if (line.discard && !overflow) continue;
+            const char *previous = command_history_previous(&history, &history_distance);
+            if (previous) {
+                while (line.length && !status) {
+                    --line.length;
+                    status = write_text(console, "\b \b");
+                }
+                if (status) break;
+                line.length = text_length(previous);
+                char echo[COMMAND_LINE_BYTES];
+                for (size_t i = 0; i < line.length; ++i) {
+                    line.bytes[i] = previous[i];
+                    echo[i] = previous[i] == '\t' ? ' ' : previous[i];
+                }
+                line.discard = line.after_cr = overflow = false;
+                status = write_bytes(console, echo, line.length);
+            }
+            continue;
+        }
         if (line.length == COMMAND_LINE_BYTES && !line.discard &&
             (key == '\t' || (key >= ' ' && key < 127))) {
             overflow = true;
@@ -345,7 +370,7 @@ static int prompt(uint64_t console)
         }
         switch (bsd_line_feed(&line, key)) {
         case BSD_LINE_ECHO: {
-            char echo = (char)key;
+            char echo = key == '\t' ? ' ' : (char)key;
             status = write_bytes(console, &echo, 1);
             continue;
         }
@@ -355,6 +380,7 @@ static int prompt(uint64_t console)
         case BSD_LINE_IGNORE:
             continue;
         case BSD_LINE_EOL:
+            command_history_add(&history, line.bytes, line.length);
             status = write_text(console, "\n");
             if (!status) status = execute_line(console, &line, &exiting);
             break;
@@ -363,6 +389,7 @@ static int prompt(uint64_t console)
             break;
         }
         bsd_line_reset(&line);
+        history_distance = 0;
         overflow = false;
         if (!status && !exiting) status = write_text(console, "CMD> ");
     }

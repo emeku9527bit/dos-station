@@ -1,8 +1,9 @@
 # DOS Station
 
-DOS Station builds a BIOS CD for Kernel32. The desktop profile runs on a 486
-or newer x86 CPU and uses VBE graphics. On a 386, the BIOS loader selects a
-diagnostic Kernel32 profile. The full shell and applications use COM1.
+DOS Station builds a BIOS CD for Kernel32. The interactive profile runs on a
+486 or newer x86 CPU and uses a VBE display with PS/2 keyboard input. It also
+provides the console through COM1. On a 386, the BIOS loader selects a
+diagnostic Kernel32 profile.
 
 ## Build and boot
 
@@ -19,28 +20,29 @@ qemu-system-i386 -machine pc -cpu 486 -m 64 -boot order=d \
   -cdrom build/dos-station.iso -serial stdio -nic none
 ```
 
-At startup, Fileman lists the built-in `B:\` directory on COM1. The serial
-shell then shows `B:\>`. Run `RUN B:\DESKTOP.ELF` to open the graphical
-Desktop. `HELP` lists the commands. The built-in B: volume keeps changes in
-RAM. An AHCI disk with a compatible journaled FAT16 B: volume provides
-persistent storage.
+DOS Station starts `COMMAND.ELF` from the boot media and shows `CMD>` on
+the display and COM1. Use the window keyboard or a serial terminal. The
+built-in B: volume keeps changes in RAM. An AHCI disk with a compatible
+journaled FAT16 volume provides persistent B: storage to the same shell.
 
 ## COMMAND.ELF
 
-`RUN B:\COMMAND.ELF` opens `CMD>`. It supports the same commands as the
-Kernel64 release shell for the FAT16 root directory. Use `HELP`, `DIR`,
+Press ↑ to recall one of the last 32 commands in the session. Edit the
+recalled line if needed and press Enter to run it. Use `HELP`, `DIR`,
 `TYPE`, `WRITE`, `DEL`, `OPEN`, `RUN` and `EXIT`. Quote a DOS pathname if
 needed. At the prompt, `WRITE` preserves internal spaces and literal quotes
 in the text after the pathname. A write replaces the file in one FAT16
 journal transaction.
 
 `OPEN` resolves file associations on the mounted B: volume. `RUN` starts
-Native32 applications admitted by ElfTrust. `EXIT` returns to `B:\>`.
+Native32 applications admitted by ElfTrust. Use `RUN B:\DESKTOP.ELF` for
+the graphical Desktop or `RUN B:\FILEMAN.ELF` to list files with Fileman.
+`EXIT` returns to the supervisor prompt `B:\>`.
 
 ## ELF trust
 
-`ElfTrustmode=manual` is the default. `ELFTRUST` displays the approved
-root paths and SHA-256 digests. The bundled applications and libraries come
+`ElfTrustmode=manual` is the default. At `B:\>`, `ELFTRUST` displays the
+approved root paths and SHA-256 digests. The bundled applications and libraries come
 with digests compiled into the kernel. The ISO's `ELFTRUST.LST` records those
 same digests for inspection.
 
@@ -52,8 +54,8 @@ Changes to the filename or bytes require a matching approval.
 
 ## DOS games
 
-Use `OPEN B:\GAME.EXE` or `RUN B:\OML.ELF B:\GAME.EXE` at the COM1
-prompt. OML runs real-mode MZ programs in the Kernel32 VM86 monitor. The
+Use `EXIT` to reach `B:\>`, then run `OPEN B:\GAME.EXE` or
+`RUN B:\OML.ELF B:\GAME.EXE`. OML runs real-mode MZ programs in the Kernel32 VM86 monitor. The
 profile provides a private conventional-memory block up to 128 KiB per MZ
 process, DOS file calls and serial text I/O, including the text BIOS calls
 used by the qualified game. Protected-mode executables and overlays are
@@ -68,7 +70,7 @@ qemu-system-i386 -machine pc -cpu 486 -m 64 -boot order=d \
   -device ide-hd,drive=data,bus=sata.0
 ```
 
-Run `OPEN B:\JOGO.EXE` on COM1, then use the number keys and the displayed
+At `B:\>`, run `OPEN B:\JOGO.EXE`, then use the number keys and the displayed
 prompts. The executable comes from the separate data disk. The CD has the
 launcher and catalog.
 
@@ -83,8 +85,8 @@ that snapshot. The requested preview commit `ead39eca` was unavailable.
 The BIOS image embeds the FAT16 application volume and includes a manifest
 of the boot components. `make audit` extracts the ISO and volume, checks the
 BIOS entry and validates every shipped executable and shared library as
-little-endian ELF32 for EM_386. The source license and Picolibc notices ship
-on the ISO.
+little-endian ELF32 for EM_386. The source license, Picolibc notices and CP437
+font notice ship on the ISO.
 
 The [release acceptance report](docs/ACCEPTANCE.md) records the ISO digest
 and the checks on both QEMU CPUs. The [network lab](network/README.md)

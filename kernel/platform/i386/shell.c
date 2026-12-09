@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 #include "launch.h"
+#include "console.h"
 #ifdef K32_RELEASE_MEDIA
 #include "pmm_boot.h"
 #endif
@@ -23,7 +24,7 @@
 static struct bsd_command_line line;
 static struct k_hal app_hal;
 static void (*debug_write)(const char *, size_t);
-static const struct k_hal console = {.write = k32_serial_write};
+static const struct k_hal console = {.write = k32_console_write};
 
 #if K32_XHCI_TEST == 14
 static int read_hid_if_empty(int byte)
@@ -36,14 +37,14 @@ static int read_hid_if_empty(int byte)
 
 static int console_read(void)
 {
-    return read_hid_if_empty(k32_serial_read_foreground());
+    return read_hid_if_empty(k32_console_read());
 }
 #endif
 
 static void app_write(const char *bytes, size_t length)
 {
     debug_write(bytes,length);
-    k32_serial_write(bytes,length);
+    k32_console_write(bytes,length);
 }
 
 static void decimal(uint32_t n)
@@ -54,7 +55,7 @@ static void decimal(uint32_t n)
         digits[--i] = '0' + n % 10;
         n /= 10;
     } while (n);
-    k32_serial_write(digits+i,sizeof(digits)-i);
+    k32_console_write(digits+i,sizeof(digits)-i);
 }
 
 static void signed_decimal(int32_t n)
@@ -174,6 +175,15 @@ static void status(const struct last_run *last)
     k_log(&console,"\n");
 }
 
+static void finish_run(struct last_run *last, int setup)
+{
+    last->setup = setup;
+    last->valid = true;
+    /* Separate the status from application output even if it omitted a newline. */
+    if (!setup) k_log(&console, "\n");
+    status(last);
+}
+
 static void run(const struct k32_shell_command *command, struct last_run *last)
 {
     struct k32_arg args[BSD32_ARG_MAX];
@@ -187,11 +197,7 @@ static void run(const struct k32_shell_command *command, struct last_run *last)
 #if K32_OHCI_TEST == 7
     last->from_usb = request.path[0] == 'C' || request.path[0] == 'c';
 #endif
-    last->setup = k32_launch(&request,&last->result);
-    last->valid = true;
-    /* Separate the status from application output even if it omitted a newline. */
-    if (!last->setup) k_log(&console,"\n");
-    status(last);
+    finish_run(last, k32_launch(&request, &last->result));
 }
 
 static void open_associated(const struct k32_shell_command *command, struct last_run *last)
@@ -383,8 +389,8 @@ _Noreturn void k32_shell(struct k_pmm *pmm, const struct k_hal *hal)
     debug_write = hal->write;
     app_hal = *hal;
     app_hal.write = app_write;
-    app_hal.read_char = k32_serial_init() ? k32_serial_read_foreground : NULL;
-    if (!app_hal.read_char) k_log(hal,"K32 COM1 unavailable\n");
+    app_hal.read_char = k32_console_init() ? k32_console_read : NULL;
+    if (!app_hal.read_char) k_log(hal,"K32 console input unavailable\n");
 #if K32_XHCI_TEST == 14
     app_hal.read_char = console_read;
 #endif
@@ -421,30 +427,29 @@ _Noreturn void k32_shell(struct k_pmm *pmm, const struct k_hal *hal)
 #endif
 #ifdef K32_VBE
     k32_vbe_init(hal);
+    k32_console_attach(k32_vbe_framebuffer());
 #endif
 #ifdef K32_RELEASE_MEDIA
     int mount_error = k32_volume_init(pmm, &app_hal, k32_boot_disk());
-    if (!mount_error) k_log(hal, "BOOT APPLICATIONS B: FAT16 MOUNT OK (RAM)\n");
-#else
-    int mount_error = k32_volume_init(pmm, &app_hal, e ? NULL : disk);
-#endif
     if (!mount_error) {
-        static const char startup_path[] = "B:\\FILEMAN.ELF";
-        const struct k32_shell_command startup = {
-            .kind = SHELL_RUN, .budget = 256, .argc = 1,
-            .argv = {(char *)startup_path}, .lengths = {sizeof(startup_path) - 1},
+        k_log(hal, "BOOT APPLICATIONS B: FAT16 MOUNT OK (RAM)\n");
+        static const char startup_path[] = "B:\\COMMAND.ELF";
+        const struct k32_arg arg = {(const unsigned char *)startup_path, sizeof(startup_path) - 1};
+        const struct k32_launch_request startup = {
+            .path = startup_path, .mode = K32_STARTUP_V1, .args = &arg, .argc = 1,
+            .budget = K32_USER_MAX_BUDGET,
         };
         k_log(&console, "Autostart ");
         k_log(&console, startup_path);
         k_log(&console, "\n");
-        run(&startup, &last);
-    }
-#ifdef K32_RELEASE_MEDIA
-    if (!e) {
+        finish_run(&last, k32_launch_boot(&startup, e ? NULL : disk, &last.result));
+    } else if (!e) {
         int external = k32_volume_replace(disk);
         if (!external) mount_error = K_OK;
         else error("External B: mount error=", external);
     }
+#else
+    int mount_error = k32_volume_init(pmm, &app_hal, e ? NULL : disk);
 #endif
     if (mount_error) error("B: unavailable, mount error=", mount_error);
     uint32_t baseline = pmm->available;
@@ -476,19 +481,14 @@ _Noreturn void k32_shell(struct k_pmm *pmm, const struct k_hal *hal)
         for (;;) {
 #if K32_XHCI_TEST == 14
             baseline += x86_xhci_console_reclaim();
-            int byte = read_hid_if_empty(k32_serial_read());
+            int byte = read_hid_if_empty(k32_console_read());
 #else
-            int byte = k32_serial_read();
+            int byte = k32_console_read();
 #endif
-            if (byte == K32_SERIAL_EMPTY) {
+            if (byte == K32_SERIAL_EMPTY || byte == K32_SERIAL_DISABLED) {
                 /* IF has been clear since the empty check. STI defers
                    pending maskable interrupts until HLT has executed. */
                 hal->idle();
-                continue;
-            }
-            if (byte == K32_SERIAL_DISABLED) {
-                k_log(hal,"K32 COM1 RX disabled\n");
-                k_log(&console,"\nCOM1 input unavailable\n");
                 continue;
             }
             if (byte == K32_SERIAL_LOSS) {
@@ -496,10 +496,11 @@ _Noreturn void k32_shell(struct k_pmm *pmm, const struct k_hal *hal)
                 line.after_cr = false;
                 continue;
             }
+            k32_console_show_text();
             switch (bsd_line_feed(&line,(unsigned char)byte)) {
             case BSD_LINE_ECHO: {
                 char echo = byte == '\t' ? ' ' : (char)byte;
-                k32_serial_write(&echo,1);
+                k32_console_write(&echo,1);
                 continue;
             }
             case BSD_LINE_ERASE:

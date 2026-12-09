@@ -1,0 +1,11 @@
+The extended console glyphs derive from 8x13.bdf in X.Org font-misc-misc 1.1.3.
+The upstream BDF and package COPYING contain the following notice.
+
+"Public domain font.  Share and enjoy."
+
+The original ISO 10646 font extension is maintained by Markus Kuhn and
+contributors. The repository uses only the bitmap rows required by CP437. The font data has no target runtime dependencies.
+
+https://xorg.freedesktop.org/archive/individual/font/font-misc-misc-1.1.3.tar.xz
+Archive SHA-256 79abe361f58bb21ade9f565898e486300ce1cc621d5285bec26e14b6a8618fed
+BDF SHA-256 57cf39e2f24007c5e6bd0d4b9c03ebe5ae0003277a005f819c3aab4cc5ecb623

@@ -15,10 +15,10 @@ K32_CONSUMER_SRC := kernel/core/src/shared_consumer.c \
 	$(addprefix kernel/platform/i386/,consumer.c boot_info.c exceptions.c) \
 	$(addprefix kernel/portable/src/,memory.c services.c diagnostics.c) \
 	$(addprefix third_party/picolibc/string/,memset.c strlen.c)
-K32_RELEASE_SRC := $(K32_CONSUMER_SRC) kernel/platform/x86/ahci.c \
+K32_RELEASE_SRC := $(K32_CONSUMER_SRC) kernel/platform/x86/ahci.c kernel/platform/x86/text_console.c \
 	$(addprefix kernel/platform/i386/,pit.c pmm_boot.c pmm_plan.c vm32.c paging_boot.c \
 		user_boot.c user_protocol.c fpu.c native32.c ahci.c mmio.c launch.c shell.c \
-		shell_parse.c shell_serial.c vbe.c dos16.c dos_mz.c elftrust.c) \
+		shell_parse.c shell_serial.c console.c ps2_keyboard.c vbe.c dos16.c dos_mz.c elftrust.c) \
 	$(addprefix kernel/portable/src/,image.c dynamic_image.c block.c fat16.c framebuffer.c sha256.c) \
 	kernel/portable/native32/startup.c sdk/native32/libc/udiv64.c \
 	$(addprefix third_party/picolibc/string/,memcpy.c memcmp.c strcmp.c strcpy.c)

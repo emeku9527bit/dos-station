@@ -19,6 +19,7 @@ from station_media import TRUST_FILE, station_files, trust_list
 
 CPUS = ('486', 'qemu32')
 PROMPT = b'B:\\> '
+COMMAND_PROMPT = b'CMD> '
 JOGO = Path(__file__).resolve().parent.parent / 'tests/fixtures/jogo/JOGO.EXE'
 JOGO_SHA256 = '16685c384118920fc94a3e278cb4bff7aff4a0393d007f14bd1e466ffc941340'
 
@@ -44,9 +45,12 @@ class Guest:
         output, self.pending = self.pending[:stop], self.pending[stop:]
         return output
 
-    def command(self, command):
+    def command(self, command, prompt=PROMPT):
         self.serial.sendall(command.encode('ascii') + b'\r')
-        return self.wait_serial(PROMPT)
+        return self.wait_serial(prompt)
+
+    def key(self, code):
+        self.qmp('send-key', keys=[{'type': 'qcode', 'data': code}], **{'hold-time': 30})
 
     def qmp_message(self):
         stdout = self.process.stdout
@@ -106,24 +110,82 @@ def boot(qemu, iso, cpu, directory, disk=None):
         child.close()
 
 
-def check_fileman_autostart(guest):
-    console = guest.wait_serial(PROMPT)
+def check_startup(guest):
+    console = guest.wait_serial(COMMAND_PROMPT)
     assert not guest.qmp('human-monitor-command', **{'command-line': 'info network'}).strip()
-    _, autostart, output = console.partition(b'Autostart B:\\FILEMAN.ELF')
-    listing, success, _ = output.partition(b'EXIT status=0 ')
-    assert autostart and success, console
-    assert {b'COMMAND.ELF', b'DESKTOP.ELF', b'FILEMAN.ELF'} <= set(listing.splitlines()), console
+    assert b'Autostart B:\\COMMAND.ELF\r\nCOMMAND.ELF READY\r\n' in console, console
 
 
-def check_desktop(guest):
-    console = guest.command(r'RUN B:\DESKTOP.ELF')
-    assert b'EXIT status=0' in console, console
-    frame = guest.directory / 'desktop.ppm'
+def exit_command(guest):
+    output = guest.command('EXIT')
+    assert b'COMMAND.ELF EXIT OK' in output and b'EXIT status=0' in output, output
+
+
+def screen(guest, name):
+    frame = guest.directory / name
     guest.qmp('screendump', filename=str(frame))
     magic, size, maximum, pixels = frame.read_bytes().split(b'\n', 3)
     width, height = (int(n) for n in size.split())
-    assert magic == b'P6' and maximum == b'255' and width >= 640 and height >= 400
-    assert len(pixels) == width * height * 3
+    assert magic == b'P6' and maximum == b'255' and len(pixels) == width * height * 3
+    return width, height, pixels
+
+
+def check_screen_text(guest, name, text):
+    # Check actual glyphs on the VGA framebuffer, independently of the serial echo.
+    glyphs = {
+        'C': (14, 17, 16, 16, 16, 17, 14), 'M': (17, 27, 21, 21, 17, 17, 17),
+        'D': (28, 18, 17, 17, 17, 18, 28), '>': (8, 4, 2, 1, 2, 4, 8),
+        'H': (17, 17, 17, 31, 17, 17, 17), 'E': (31, 16, 16, 30, 16, 16, 31),
+        'L': (16, 16, 16, 16, 16, 16, 31), 'P': (30, 17, 17, 30, 16, 16, 16),
+    }
+    width, height, pixels = screen(guest, name)
+    assert (width, height) == (640, 480)
+    for row in range(0, height, 16):
+        matches = True
+        for y in range(7):
+            offset = 3 * ((row + 1 + y * 2) * width)
+            expected = b''.join(
+                b'\xff\xff\xff' if glyphs[letter][y] & (32 >> x) else b'\0\0\0'
+                for letter in text for x in range(8))
+            if pixels[offset:offset + len(expected)] != expected:
+                matches = False
+                break
+        if matches:
+            return
+    raise AssertionError(f'{text!r} not visible in {name}')
+
+
+def check_history(guest):
+    check_screen_text(guest, 'startup.ppm', 'CMD>')
+    assert b'HELP  DIR' in guest.command('HELP', COMMAND_PROMPT)
+    check_screen_text(guest, 'help.ppm', 'HELP')
+    guest.command('', COMMAND_PROMPT)
+    assert b'autostart=never' in guest.command('TYPE DESKTOP.CFG', COMMAND_PROMPT)
+
+    guest.key('up')
+    assert guest.wait_serial(b'TYPE DESKTOP.CFG') == b'TYPE DESKTOP.CFG'
+    guest.serial.sendall(b'\x1b')
+    time.sleep(.03)
+    guest.serial.sendall(b'OA')
+    assert guest.wait_serial(b'HELP') == b'\b \b' * len('TYPE DESKTOP.CFG') + b'HELP'
+    guest.key('backspace')
+    assert guest.wait_serial(b'\b \b') == b'\b \b'
+    guest.key('p')
+    assert guest.wait_serial(b'p') == b'p'
+    guest.key('ret')
+    assert b'HELP  DIR' in guest.wait_serial(COMMAND_PROMPT)
+
+    guest.serial.sendall(b'\x1b[A')
+    assert guest.wait_serial(b'HELp') == b'HELp'
+    guest.key('ret')
+    assert b'HELP  DIR' in guest.wait_serial(COMMAND_PROMPT)
+
+
+def check_desktop(guest):
+    console = guest.command(r'RUN B:\DESKTOP.ELF', COMMAND_PROMPT)
+    assert b'RUN status=0' in console, console
+    width, height, pixels = screen(guest, 'desktop.ppm')
+    assert width >= 640 and height >= 400
 
     def pixel(x, y):
         offset = 3 * ((y * height // 400) * width + x * width // 640)
@@ -131,17 +193,13 @@ def check_desktop(guest):
 
     assert pixel(70, 45) == bytes.fromhex('112730')
     assert pixel(334, 136) == bytes.fromhex('71e2cc')
-    assert b'DESKTOP.ELF' in guest.command('DIR')
+    assert b'DESKTOP.ELF' in guest.command('DIR', COMMAND_PROMPT)
+    check_screen_text(guest, 'restored-console.ppm', 'CMD>')
 
 
 def check_command(guest):
-    prompt = b'CMD> '
-    guest.serial.sendall(b'RUN B:\\COMMAND.ELF\r')
-    assert b'COMMAND.ELF READY' in guest.wait_serial(prompt)
-
     def command(line, *markers):
-        guest.serial.sendall(line.encode('ascii') + b'\r')
-        output = guest.wait_serial(prompt)
+        output = guest.command(line, COMMAND_PROMPT)
         for marker in markers:
             assert marker in output, (line, marker, output)
         return output
@@ -167,8 +225,7 @@ def check_command(guest):
     command('dir extra', b'Unexpected argument')
     command('unknown', b'Unknown command')
 
-    output = guest.command('exit')
-    assert b'COMMAND.ELF EXIT OK' in output and b'EXIT status=0' in output, output
+    exit_command(guest)
     assert b'EXIT status=0' in guest.command(r'RUN B:\COMMAND.ELF WRITE B:\PAIR.TXT "one two"')
     output = guest.command(r'RUN B:\COMMAND.ELF TYPE B:\PAIR.TXT')
     assert b'\r\none two\r\n' in output and b'EXIT status=0' in output, output
@@ -187,7 +244,8 @@ def check_trust(qemu, iso, cpu, directory):
     disk.write_bytes(build_volume(files, image(journal=2))[0])
     digest = hashlib.sha256(files['TEST.ELF']).hexdigest()
     with boot(qemu, iso, cpu, directory, disk) as guest:
-        guest.wait_serial(PROMPT)
+        check_startup(guest)
+        exit_command(guest)
         listing = guest.command('ELFTRUST')
         assert b'ElfTrustmode=manual' in listing
         assert hashlib.sha256(original).hexdigest().encode() in listing
@@ -242,7 +300,8 @@ def check_games(qemu, iso, cpu, directory):
     disk = directory / 'game.img'
     disk.write_bytes(build_volume(files, image(journal=2))[0])
     with boot(qemu, iso, cpu, directory, disk) as guest:
-        guest.wait_serial(PROMPT)
+        check_startup(guest)
+        exit_command(guest)
         for name in invalid:
             output = guest.command(fr'OPEN B:\{name}')
             assert b'OML: unsupported or malformed DOS executable' in output, output
@@ -266,6 +325,15 @@ def check_games(qemu, iso, cpu, directory):
     print(f'{cpu}: OML played Jogo da Velha through exit; PE, NE, LE, LX and unsupported MZ refused')
 
 
+def check_startup_data_disk(qemu, iso, cpu, directory):
+    disk = directory / 'startup-data.img'
+    disk.write_bytes(build_volume({'MEDIA.TXT': b'External B:\n'}, image(journal=2))[0])
+    with boot(qemu, iso, cpu, directory, disk) as guest:
+        check_startup(guest)
+        assert b'External B:\r\n' in guest.command('TYPE MEDIA.TXT', COMMAND_PROMPT)
+        exit_command(guest)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('qemu')
@@ -274,11 +342,13 @@ def main():
     for cpu in CPUS:
         with TemporaryDirectory(prefix=f'dos-station-{cpu}-') as work:
             with boot(args.qemu, args.iso, cpu, Path(work)) as guest:
-                check_fileman_autostart(guest)
+                check_startup(guest)
+                check_history(guest)
                 check_desktop(guest)
                 check_command(guest)
-            print(f'{cpu}: SeaBIOS CD boot, Fileman autostart and directory, manual Desktop framebuffer')
+            print(f'{cpu}: COMMAND.ELF boot to the display and COM1, history through PS/2 and COM1')
             print(f'{cpu}: COMMAND.ELF built-ins, quoted paths, WRITE replacement, child runs and exit')
+            check_startup_data_disk(args.qemu, args.iso, cpu, Path(work))
             check_trust(args.qemu, args.iso, cpu, Path(work))
             check_games(args.qemu, args.iso, cpu, Path(work))
 

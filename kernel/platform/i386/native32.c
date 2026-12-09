@@ -66,6 +66,9 @@ static void emit_console(const struct k32_native *native, const struct user_buff
 #include <bsd/vm_window.h>
 #include "bsd32-system-version.h"
 #include "shell_serial.h"
+#ifdef K32_SHELL
+#include "console.h"
+#endif
 
 struct service { uint32_t id, request, reply, max_buffer; };
 #define SERVICE(name, request, reply, max_buffer) {BSD32_V2_SYS_##name, request, reply, max_buffer},
@@ -1184,6 +1187,9 @@ static void read_console(const struct k32_native *native, const struct user_buff
         }
         read_buffer[received++] = (unsigned char)byte;
     }
+#if defined(K32_VBE) && defined(K32_SHELL)
+    if (received && !native->process->presented_graphics) k32_console_show_text();
+#endif
     if (!received && !out->error) out->error = BSD32_V2_ERROR_AGAIN;
     scatter(output, read_buffer, received);
     out->transferred = received;
@@ -1360,6 +1366,10 @@ static int present_display(const struct k32_native *native, const struct k32_fra
     error = transfer_buffer(native, f, &source, in->buffer, (uint32_t)in->length, false);
     if (error) return error;
     gather(&source, read_buffer);
+#ifdef K32_SHELL
+    native->process->presented_graphics = true;
+    k32_console_show_graphics();
+#endif
     k_framebuffer_blit(fb, in->x, in->y, in->width, in->height, read_buffer, in->source_pitch);
     return K_OK;
 }

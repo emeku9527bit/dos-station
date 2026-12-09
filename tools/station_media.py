@@ -20,6 +20,7 @@ LIBRARIES = ('LIBC.SO', 'LIBM.SO')
 NOTICES = {
     'LICENSE.TXT': ROOT / 'LICENSE',
     'PICOLIBC.TXT': ROOT / 'third_party/picolibc/NOTICE',
+    'FONT.TXT': ROOT / 'third_party/xorg-fixed/NOTICE',
 }
 CONFIG = {
     'ASSOC.INI': (ROOT / 'apps/command/associations.ini').read_bytes(),

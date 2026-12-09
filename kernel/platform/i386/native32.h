@@ -48,6 +48,9 @@ struct k32_v2_process {
     struct k32_v2_handle handles[BSD32_V2_MAX_OPEN];
     struct k32_v2_open_object objects[BSD32_V2_MAX_OPEN];
     bool owns_console_input;
+#if defined(K32_VBE) && defined(K32_SHELL)
+    bool presented_graphics;
+#endif
     struct k_image *image;
     const struct k_hal *loader;
     const char *executing_name;
