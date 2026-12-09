@@ -33,11 +33,15 @@ int k32_launch_com(const char *path, const char *tail, size_t tail_size, struct 
 #endif
 /* Initialize the launcher and mount B:. A missing disk reports K_ENODEV. */
 int k32_volume_init(struct k_pmm *,const struct k_hal *,struct k_block *);
+int k32_volume_replace(struct k_block *);
 /* Install once during boot with IF clear, ahead of arming the PIT. */
 bool k32_user_install_gdt(void);
 bool k32_user_active(void);
 int k32_run_loaded(const struct k32_native *,uint32_t,uint32_t,struct k32_launch_result *);
 #ifdef K32_PROCESSES
+#ifdef K32_DOS16
+#include "dos_mz.h"
+#endif
 struct k32_child {
     struct k32_elf_space space;
     struct k_image image;
@@ -49,9 +53,16 @@ struct k32_child {
     uint64_t physical;
     uint32_t stack;
     size_t argc;
+#ifdef K32_DOS16
+    struct k_elf_file dos_file;
+    struct k32_mz_image dos_image;
+#endif
 };
 int k32_child_create(struct k32_child **out);
 int k32_child_load(struct k32_child *child, struct k_fat *fat, const struct k32_v2_open_object *file);
+#ifdef K32_DOS16
+int k32_child_load_mz(struct k32_child *child, struct k_fat *fat, const struct k32_v2_open_object *file);
+#endif
 void k32_child_run(struct k32_child *child);
 void k32_child_release(struct k32_child *child);
 #endif

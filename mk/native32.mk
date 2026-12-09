@@ -22,6 +22,7 @@ $(APP_DIR)/DESKTOP.ELF: apps/desktop/main.c apps/desktop/menu_font.h
 $(APP_DIR)/COMMAND.ELF: apps/command/native32.c
 $(APP_DIR)/FILEMAN.ELF: apps/fileman/main.c
 $(APP_DIR)/VIDEO.ELF: apps/video/main.c apps/video/ppm.h
+$(APP_DIR)/OML.ELF: apps/oml/main.c
 $(APP_DIR)/COPYCHK.ELF: C_MAIN := 0
 $(APP_DIR)/COPYCHK.ELF: apps/native32-copy-check/main.c apps/native32_crc32.h
 $(APPS): $(SDK_INPUTS) apps/native_v2_display.h apps/native_v2_io.h mk/native32.mk

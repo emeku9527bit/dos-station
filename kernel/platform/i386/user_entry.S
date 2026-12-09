@@ -45,7 +45,7 @@ k32_enter_user:
     xorl %ebp,%ebp
     iret
 
-#ifdef K32_PROCESSES
+#if defined(K32_PROCESSES) || defined(K32_VM86)
 .globl k32_resume_user
 k32_resume_user:
     movl 4(%esp),%eax

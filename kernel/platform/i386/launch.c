@@ -36,6 +36,7 @@ static int console_input_state(void)
 #endif
 
 static struct k_fat *volume;
+static uint64_t volume_allocation;
 static struct k_pmm *memory;
 static const struct k_hal *hal;
 static bool launching;
@@ -58,12 +59,8 @@ static void release(struct k_pmm *pmm, uint64_t pa, size_t pages)
 {
     if (k_pages_free(pmm,pa,pages)) __builtin_trap();
 }
-int k32_volume_init(struct k_pmm *pmm,const struct k_hal *platform,struct k_block *disk)
+static int mount_volume(struct k_block *disk)
 {
-    if (volume || launching) return K_EBUSY;
-    if (!pmm || !platform) return K_EINVAL;
-    memory = pmm;
-    hal = platform;
     if (!disk) return K_ENODEV;
 #ifndef K32_FAT16_JOURNAL
     if (!disk->read_only) return K_EINVAL;
@@ -74,9 +71,9 @@ int k32_volume_init(struct k_pmm *pmm,const struct k_hal *platform,struct k_bloc
 #endif
     size_t pages = pages_for(volume_bytes);
     uint64_t pa;
-    int e = k_pages_alloc(pmm,pages,&pa);
+    int e = k_pages_alloc(memory,pages,&pa);
     if (e) return e;
-    struct k_fat *fs = platform->phys_to_virt(pa);
+    struct k_fat *fs = hal->phys_to_virt(pa);
     if (!fs) __builtin_trap();
     memset(fs,0,sizeof(*fs));
 #if defined(K32_FAT16_JOURNAL) && defined(K32_DOS16)
@@ -89,11 +86,29 @@ int k32_volume_init(struct k_pmm *pmm,const struct k_hal *platform,struct k_bloc
     e = k_fat_mount(fs,disk);
 #endif
     if (e) {
-        release(pmm,pa,pages);
+        release(memory,pa,pages);
         return e;
     }
+    if (volume) release(memory, volume_allocation, pages);
     volume = fs;
+    volume_allocation = pa;
     return K_OK;
+}
+
+int k32_volume_init(struct k_pmm *pmm,const struct k_hal *platform,struct k_block *disk)
+{
+    if (volume || launching) return K_EBUSY;
+    if (!pmm || !platform) return K_EINVAL;
+    memory = pmm;
+    hal = platform;
+    return mount_volume(disk);
+}
+
+int k32_volume_replace(struct k_block *disk)
+{
+    if (!memory || !hal) return K_ENODEV;
+    if (launching || k32_user_active()) return K_EBUSY;
+    return mount_volume(disk);
 }
 #ifdef K32_SHELL
 int k32_volume_list(uint32_t index,char name[13],uint32_t *size)
@@ -370,11 +385,43 @@ int k32_child_load(struct k32_child *child, struct k_fat *fat, const struct k32_
     return K_OK;
 }
 
+#ifdef K32_DOS16
+int k32_child_load_mz(struct k32_child *child, struct k_fat *fat, const struct k32_v2_open_object *file)
+{
+    if (fat != volume || file->usb_instance || !fat) return K_ENODEV;
+    if (child->argc > 2 || (child->argc == 2 && child->args[1].length > K32_DOS_TAIL_MAX))
+        return K_EINVAL;
+    if (last_process_generation == UINT64_MAX) return K_ERANGE;
+    const struct launch_source source = {.fat = fat, .pmm = memory, .platform = hal};
+    int error = stage_snapshot(&source, NULL, &file->file, K32_MZ_MEMORY_MAX, &child->dos_file);
+    if (error) return error;
+    error = k32_mz_inspect(child->dos_file.data, child->dos_file.size, &child->dos_image);
+    if (!error) error = k32_vm_elf_space_create(k32_hal_elf_vm(), &child->space);
+    if (error == K32_VM_CORRUPT) __builtin_trap();
+    if (!error) child->process.generation = ++last_process_generation;
+    return error;
+}
+#endif
+
 void k32_child_run(struct k32_child *child)
 {
     const struct k_hal loader = elf_loader();
     child->process.loader = &loader;
     switch_child(child);
+#ifdef K32_DOS16
+    if (child->dos_file.size) {
+        const struct k32_com_request request = {
+            .bytes = child->dos_file.data, .size = child->dos_file.size,
+            .mz = &child->dos_image, .volume = volume, .budget = K32_USER_MAX_BUDGET,
+            .tail = child->argc == 2 ? (const char *)child->args[1].bytes : NULL,
+            .tail_size = child->argc == 2 ? child->args[1].length : 0,
+        };
+        int error = k32_run_com(memory, hal, &request, &child->result);
+        if (error) child->result = (struct k32_launch_result){.reason = K32_USER_FAULTED, .status = error};
+        unload_child(child, &loader);
+        return;
+    }
+#endif
     const struct k32_native native = native_app(&child->image, &child->process);
     if (k32_run_loaded(&native, child->stack, K32_USER_MAX_BUDGET, &child->result)) __builtin_trap();
     if (child->process.owns_console_input) native.reset_console_input();
@@ -389,6 +436,10 @@ void k32_child_release(struct k32_child *child)
         switch_child(child);
         unload_child(child, &loader);
     }
+#ifdef K32_DOS16
+    if (child->dos_file.size)
+        release(memory, child->dos_file.allocation, pages_for(child->dos_file.size));
+#endif
     release(memory, child->physical, pages_for(sizeof(*child)));
 }
 #endif

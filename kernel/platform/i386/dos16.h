@@ -7,6 +7,7 @@
 #define K32_DOS_COM_MAX 0xfd00u
 
 struct k32_launch_result;
+struct k32_mz_image;
 struct k_fat;
 struct k32_com_request {
     const unsigned char *bytes;
@@ -14,6 +15,7 @@ struct k32_com_request {
     const char *tail;
     size_t tail_size;
     uint32_t budget;
+    const struct k32_mz_image *mz;
 #ifdef K32_DOS16
     struct k_fat *volume;
 #endif

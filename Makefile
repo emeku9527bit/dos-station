@@ -20,7 +20,7 @@ SOFT_FLOAT := -msoft-float -mno-sse -mno-mmx
 K32_BUILD := $(BUILD)/kernel32-station
 SDK_BUILD := $(BUILD)/native32
 APP_DIR := $(BUILD)/apps
-APPS := $(addprefix $(APP_DIR)/,DESKTOP.ELF COMMAND.ELF FILEMAN.ELF VIDEO.ELF COPYCHK.ELF)
+APPS := $(addprefix $(APP_DIR)/,DESKTOP.ELF COMMAND.ELF FILEMAN.ELF VIDEO.ELF COPYCHK.ELF OML.ELF)
 LIBRARIES := $(addprefix $(APP_DIR)/,LIBC.SO LIBM.SO)
 ISO := $(BUILD)/dos-station.iso
 
@@ -30,6 +30,7 @@ include mk/native32.mk
 
 MEDIA_TOOL := tools/station_media.py tools/kernel32_image.py tools/make_kernel32_disk.py tools/make_test_disk.py
 MEDIA_CONFIG := apps/command/associations.ini LICENSE third_party/picolibc/NOTICE
+CATALOG := games/README.md $(wildcard games/images/*.png)
 
 .PHONY: iso image test audit
 iso: $(ISO)
@@ -42,7 +43,7 @@ $(SDK_BUILD)/elftrust-default.h: $(APPS) $(LIBRARIES) $(MEDIA_TOOL) $(MEDIA_CONF
 	@mkdir -p "$(@D)"
 	$(PYTHON) tools/station_media.py trust-header "$(APP_DIR)" "$@"
 
-$(ISO): $(K32_BUILD)/e820.img $(K32_BUILD)/kernel.elf $(K32_FALLBACK)/kernel.elf $(MEDIA_TOOL)
+$(ISO): $(K32_BUILD)/e820.img $(K32_BUILD)/kernel.elf $(K32_FALLBACK)/kernel.elf $(MEDIA_TOOL) $(CATALOG)
 	$(PYTHON) tools/station_media.py iso "$(XORRISO)" "$(K32_BUILD)/e820.img" \
 		"$(K32_BUILD)/kernel.elf" "$(K32_FALLBACK)/kernel.elf" "$@"
 

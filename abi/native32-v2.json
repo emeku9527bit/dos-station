@@ -1557,7 +1557,8 @@
       "EXIT_NORMAL": 1,
       "EXIT_FAULT": 3,
       "EXIT_TIMEOUT": 4,
-      "FORMAT_ELF": 1
+      "FORMAT_ELF": 1,
+      "FORMAT_DOS_MZ": 2
     },
     "records": {
       "spawn_request": [

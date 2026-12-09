@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 #include "dos16.h"
+#include "dos_mz.h"
 #include "launch.h"
 #include "fpu.h"
 #include "pit.h"
+#include "shell_serial.h"
 #include "vm32.h"
 #include "../x86/cpuid32.h"
 #ifdef K32_DOS16
@@ -60,6 +62,8 @@ struct dos_process {
     uint16_t segment, dta_segment, dta_offset;
     uint8_t status, drive;
     bool verify, break_check;
+    bool mz;
+    unsigned pages;
 #ifdef K32_DOS16
     uint16_t child_status;
     uint64_t env_physical;
@@ -79,6 +83,8 @@ static struct {
     struct k32_launch_result *result;
     uint32_t budget, irqs;
     bool active;
+    enum { DOS_KEY_NONE, DOS_KEY_PLAIN, DOS_KEY_ECHO } key;
+    struct vm86_frame input_frame;
 #ifdef K32_DOS16
     struct k_fat *volume;
     struct k_pmm *pmm;
@@ -94,6 +100,7 @@ static struct {
 } vm86;
 
 extern void k32_enter_vm86(uint32_t segment);
+extern void k32_resume_user(const struct k32_user_frame *frame);
 
 static void set_word(uint32_t *reg, uint16_t value)
 {
@@ -116,7 +123,7 @@ static unsigned char *dos_bytes(uint32_t segment, uint16_t offset, size_t *limit
     uint32_t linear = ((segment & 0xffff) << 4) + offset;
     const struct dos_process *process = vm86.process;
     uint32_t base = (uint32_t)process->segment << 4;
-    size_t size = SEGMENT_BYTES;
+    size_t size = process->pages * K_PAGE_SIZE;
     unsigned char *bytes = process->bytes;
 #ifdef K32_DOS16
     if (process->jft && linear >= (JFT_SEGMENT << 4)) {
@@ -158,7 +165,7 @@ static void map_guest_pages(uint32_t *table, uint16_t segment, uint32_t physical
 
 static void map_guest(uint32_t *table, const struct dos_process *process, bool present)
 {
-    map_guest_pages(table, process->segment, (uint32_t)process->physical, GUEST_PAGES, present);
+    map_guest_pages(table, process->segment, (uint32_t)process->physical, process->pages, present);
 #ifdef K32_DOS16
     map_guest_pages(table, CHILD_ENV_SEGMENT, (uint32_t)process->env_physical,
                     process->env_pages, present);
@@ -195,13 +202,16 @@ static bool com_tail(const char *tail, size_t size)
     return true;
 }
 
-static void stage_com(struct dos_process *process, uint16_t parent, const struct k32_com_request *request)
+static void stage_psp(struct dos_process *process, uint16_t parent,
+                      const struct k32_com_request *request, size_t bytes)
 {
     unsigned char *psp = process->bytes;
-    memset(psp, 0, SEGMENT_BYTES);
+    memset(psp, 0, process->pages * K_PAGE_SIZE);
     psp[0] = 0xcd;
     psp[1] = 0x20;
-    psp[3] = (process->segment + 0x1000) >> 8;
+    const uint16_t top = process->segment + bytes / 16;
+    psp[2] = (uint8_t)top;
+    psp[3] = top >> 8;
     psp[0x16] = (uint8_t)parent;
     psp[0x17] = parent >> 8;
     memset(psp + PSP_JFT, 0xff, DOS_JFT_SIZE);
@@ -214,9 +224,14 @@ static void stage_com(struct dos_process *process, uint16_t parent, const struct
     psp[0x80] = (uint8_t)request->tail_size;
     if (request->tail_size) memcpy(psp + 0x81, request->tail, request->tail_size);
     psp[0x81 + request->tail_size] = '\r';
-    memcpy(psp + 0x100, request->bytes, request->size);
     process->dta_segment = process->segment;
     process->dta_offset = 0x80;
+}
+
+static void stage_com(struct dos_process *process, uint16_t parent, const struct k32_com_request *request)
+{
+    stage_psp(process, parent, request, SEGMENT_BYTES);
+    memcpy(process->bytes + 0x100, request->bytes, request->size);
 }
 
 #ifdef K32_DOS16
@@ -1147,7 +1162,7 @@ static int dos_exec(struct vm86_frame *guest)
 {
     struct k32_frame *frame = &guest->outer.core;
     if ((uint8_t)frame->eax) return 1;
-    if (vm86.process != &vm86.parent) return 8;
+    if (vm86.process != &vm86.parent || vm86.process->mz) return 8;
     char name[DOS_PATH_BYTES];
     int error = dos_path(guest->ds, (uint16_t)frame->edx, name, false);
     if (error) return error;
@@ -1193,6 +1208,7 @@ static int dos_exec(struct vm86_frame *guest)
     if (!bytes) __builtin_trap();
     vm86.child = (struct dos_process){.physical = physical, .bytes = bytes,
         .segment = CHILD_SEGMENT, .drive = vm86.parent.drive,
+        .pages = GUEST_PAGES,
         .verify = vm86.parent.verify, .break_check = vm86.parent.break_check};
     request.bytes = file.data;
     request.size = file.size;
@@ -1261,6 +1277,15 @@ static bool dos_int21(struct vm86_frame *guest)
     case 0x00:
         process->status = 0;
         return true;
+    case 0x01: case 0x07: case 0x08:
+        vm86.key = (uint8_t)(frame->eax >> 8) == 1 ? DOS_KEY_ECHO : DOS_KEY_PLAIN;
+        break;
+    case 0x02: {
+        char byte = (uint8_t)frame->edx;
+        vm86.write(&byte, 1);
+        set_byte(&frame->eax, (uint8_t)byte);
+        break;
+    }
     case 0x09:
         dos_print(guest);
         break;
@@ -1397,6 +1422,46 @@ static bool dos_int21(struct vm86_frame *guest)
     return false;
 }
 
+static bool dos_video(struct k32_frame *frame)
+{
+    uint8_t row = frame->edx >> 8, column = frame->edx;
+    switch ((uint8_t)(frame->eax >> 8)) {
+    case 0x02: {
+        if ((uint8_t)(frame->ebx >> 8) || row >= 25 || column >= 80) return false;
+        char cursor[] = "\033[00;00H";
+        cursor[2] += (row + 1) / 10;
+        cursor[3] += (row + 1) % 10;
+        cursor[5] += (column + 1) / 10;
+        cursor[6] += (column + 1) % 10;
+        vm86.write(cursor, sizeof(cursor) - 1);
+        return true;
+    }
+    case 0x06:
+        if ((uint8_t)frame->eax || (uint16_t)frame->ecx || row != 24 || column != 79) return false;
+        vm86.write("\033[2J", 4);
+        return true;
+    case 0x0e: {
+        char byte = (uint8_t)frame->eax;
+        vm86.write(&byte, 1);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+static int software_interrupt(const struct vm86_frame *guest)
+{
+    const struct k32_frame *frame = &guest->outer.core;
+    const struct dos_process *process = vm86.process;
+    if (frame->vector != 13 || frame->error || frame->eip > UINT16_MAX - 1) return -1;
+    if (!process->mz && ((uint16_t)frame->cs != process->segment ||
+                         (uint16_t)guest->outer.ss != process->segment)) return -1;
+    size_t limit;
+    const unsigned char *code = dos_bytes(frame->cs, frame->eip, &limit);
+    return limit >= 2 && code[0] == 0xcd ? code[1] : -1;
+}
+
 int k32_dos16_trap(struct k32_frame *frame, uint32_t cr2)
 {
     if (!vm86.active || (uintptr_t)frame != vm86.stack_top - sizeof(struct vm86_frame)) return 0;
@@ -1408,14 +1473,20 @@ int k32_dos16_trap(struct k32_frame *frame, uint32_t cr2)
     if (k32_pic_dispatch(frame->vector)) {
         if (frame->vector != K32_IRQ0_VECTOR || ++vm86.irqs < vm86.budget) return 1;
         reason = K32_USER_TIMED_OUT;
-    } else if (frame->vector == 13 && !frame->error && (frame->cs & 0xffff) == process->segment &&
-               (guest->outer.ss & 0xffff) == process->segment && frame->eip <= SEGMENT_BYTES - 2 &&
-               process->bytes[frame->eip] == 0xcd) {
-        const uint8_t service = process->bytes[frame->eip + 1];
+    } else {
+        int service = software_interrupt(guest);
         if (service == 0x20) reason = K32_USER_EXITED;
         if (service == 0x21) {
-            if (!dos_int21(guest)) return 1;
+            if (!dos_int21(guest)) {
+                if (vm86.key == DOS_KEY_NONE) return 1;
+                vm86.input_frame = *guest;
+                return 2;
+            }
             reason = K32_USER_EXITED;
+        }
+        if (service == 0x10 && process->mz && dos_video(frame)) {
+            frame->eip = (uint16_t)(frame->eip + 2);
+            return 1;
         }
     }
 #ifdef K32_DOS16
@@ -1438,15 +1509,35 @@ int k32_dos16_trap(struct k32_frame *frame, uint32_t cr2)
     return 2;
 }
 
+static int wait_key(const struct k_hal *hal)
+{
+    if (!hal->read_char || !hal->idle) return K_ENODEV;
+    int byte;
+    while ((byte = hal->read_char()) == K32_SERIAL_EMPTY) hal->idle();
+    if (byte < 0) return K_EIO;
+    if (byte == '\n') byte = '\r';
+    if (vm86.key == DOS_KEY_ECHO) {
+        char echo = (char)byte;
+        vm86.write(&echo, 1);
+    }
+    set_byte(&vm86.input_frame.outer.core.eax, byte);
+    vm86.input_frame.outer.core.eflags &= ~CARRY;
+    vm86.key = DOS_KEY_NONE;
+    return K_OK;
+}
+
 int k32_dos16_run(struct k_pmm *pmm, const struct k_hal *hal, uintptr_t stack_top,
                   const struct k32_com_request *request, struct k32_launch_result *result)
 {
     if (!request || !result || !request->bytes || !request->size || !request->budget ||
         request->budget > K32_USER_MAX_BUDGET || !hal->write ||
         (request->tail_size && !request->tail)) return K_EINVAL;
-    if (request->size > K32_DOS_COM_MAX || request->tail_size > K32_DOS_TAIL_MAX) return K_ERANGE;
-    if (!com_image(request->bytes, request->size) ||
+    const struct k32_mz_image *mz = request->mz;
+    if ((!mz && request->size > K32_DOS_COM_MAX) || request->tail_size > K32_DOS_TAIL_MAX)
+        return K_ERANGE;
+    if ((!mz && !com_image(request->bytes, request->size)) ||
         !com_tail(request->tail, request->tail_size)) return K_EINVAL;
+    unsigned pages = mz ? (mz->memory_bytes + K_PAGE_SIZE - 1) / K_PAGE_SIZE : GUEST_PAGES;
     uint32_t flags;
     __asm__ volatile("pushfl; popl %0" : "=r"(flags));
     if ((flags & 0x600) || vm86.active || !k32_pit_armed()) return K_EBUSY;
@@ -1456,16 +1547,17 @@ int k32_dos16_run(struct k_pmm *pmm, const struct k_hal *hal, uintptr_t stack_to
     /* Promoting PDE0 must not expose any existing supervisor mappings. */
     for (unsigned i = 0; i < K_PAGE_SIZE / sizeof(*original); ++i)
         if (original[i] & USER) return K_EBUSY;
-    for (unsigned i = 0; i < GUEST_PAGES; ++i) {
+    for (unsigned i = 0; i < pages; ++i)
         if (original[guest_page(GUEST_SEGMENT) + i]) return K_EBUSY;
 #ifdef K32_DOS16
-        if (original[guest_page(CHILD_SEGMENT) + i]) return K_EBUSY;
+    if (!mz)
+        for (unsigned i = 0; i < GUEST_PAGES; ++i)
+            if (original[guest_page(CHILD_SEGMENT) + i]) return K_EBUSY;
 #endif
-    }
 
     uint32_t available = pmm->available;
     uint64_t first;
-    int error = k_pages_alloc(pmm, 2 + GUEST_PAGES, &first);
+    int error = k_pages_alloc(pmm, 2 + pages, &first);
     if (error) return error;
     uint32_t *directory = hal->phys_to_virt(first);
     uint32_t *table = hal->phys_to_virt(first + K_PAGE_SIZE);
@@ -1478,9 +1570,15 @@ int k32_dos16_run(struct k_pmm *pmm, const struct k_hal *hal, uintptr_t stack_to
     memcpy(table, original, K_PAGE_SIZE);
     directory[0] = ((uint32_t)first + K_PAGE_SIZE) | PRESENT | WRITABLE | USER;
     vm86.parent = (struct dos_process){.physical = first + 2 * K_PAGE_SIZE, .bytes = bytes,
-                                       .segment = GUEST_SEGMENT, .drive = 1};
+                                       .segment = GUEST_SEGMENT, .drive = 1, .pages = pages, .mz = mz != NULL};
     map_guest(table, &vm86.parent, true);
-    stage_com(&vm86.parent, GUEST_SEGMENT, request);
+    const uint16_t load_segment = GUEST_SEGMENT + K32_MZ_PSP_BYTES / 16;
+    if (mz) {
+        stage_psp(&vm86.parent, GUEST_SEGMENT, request, mz->memory_bytes);
+        k32_mz_load(request->bytes, mz, bytes + K32_MZ_PSP_BYTES, load_segment);
+    } else {
+        stage_com(&vm86.parent, GUEST_SEGMENT, request);
+    }
     vm86.process = &vm86.parent;
     vm86.stack_top = stack_top;
     vm86.write = hal->write;
@@ -1503,18 +1601,36 @@ int k32_dos16_run(struct k_pmm *pmm, const struct k_hal *hal, uintptr_t stack_to
         if (cr4 & CR4_VME) __asm__ volatile("mov %0,%%cr4" :: "r"(cr4 & ~CR4_VME) : "memory");
     }
     select_directory((uint32_t)first);
-    k32_enter_vm86(GUEST_SEGMENT);
+    if (mz) {
+        const struct vm86_frame entry = {
+            .outer = {
+                .core = {.eip = mz->ip, .cs = load_segment + mz->cs,
+                         .eflags = K32_EFLAGS_VM | K32_USER_ENTRY_FLAGS,
+                         .ds = 16, .es = 16, .fs = 16, .gs = 16},
+                .esp = mz->sp, .ss = load_segment + mz->ss,
+            },
+            .es = GUEST_SEGMENT, .ds = GUEST_SEGMENT, .fs = GUEST_SEGMENT, .gs = GUEST_SEGMENT,
+        };
+        k32_resume_user(&entry.outer);
+    } else {
+        k32_enter_vm86(GUEST_SEGMENT);
+    }
+    while (vm86.key != DOS_KEY_NONE) {
+        error = wait_key(hal);
+        if (error) break;
+        k32_resume_user(&vm86.input_frame.outer);
+    }
     select_directory((uint32_t)vm->root);
     if (cr4 & CR4_VME) __asm__ volatile("mov %0,%%cr4" :: "r"(cr4) : "memory");
     k32_fp_leave(&fp);
-    if (vm86.active || k32_pic_irq0_in_service()) error = K_EFAULT;
+    if ((!error && vm86.active) || k32_pic_irq0_in_service()) error = K_EFAULT;
 #ifdef K32_DOS16
     drop_child();
     drop_jft(&vm86.parent);
 #endif
     memset(&vm86, 0, sizeof(vm86));
 free:
-    if (k_pages_free(pmm, first, 2 + GUEST_PAGES) || pmm->available != available) __builtin_trap();
+    if (k_pages_free(pmm, first, 2 + pages) || pmm->available != available) __builtin_trap();
     return error;
 }
 

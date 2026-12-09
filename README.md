@@ -32,10 +32,32 @@ with digests compiled into the kernel. The ISO's `ELFTRUST.LST` records those
 same digests for inspection.
 
 To authorize another Native32 binary for the current boot, compare
-`ELFTRUST HASH B:\\NAME.ELF` with a digest from its source, then run
-`ELFTRUST ADD B:\\NAME.ELF <sha256>`. Apply the same procedure to any
+`ELFTRUST HASH B:\NAME.ELF` with a digest from its source, then run
+`ELFTRUST ADD B:\NAME.ELF <sha256>`. Apply the same procedure to any
 required `.SO` files. The loader checks each snapshot before mapping it.
 Changes to the filename or bytes require a matching approval.
+
+## DOS games
+
+Use `OPEN B:\GAME.EXE` or `RUN B:\OML.ELF B:\GAME.EXE` at the COM1
+prompt. OML runs real-mode MZ programs in the Kernel32 VM86 monitor. The
+profile provides a private conventional-memory block up to 128 KiB per MZ
+process, DOS file calls and serial text I/O, including the text BIOS calls
+used by the qualified game. Protected-mode executables and overlays are
+rejected. See [the game catalog](games/README.md) for a qualified build and
+legal source links.
+
+```sh
+python3 tools/station_media.py disk build/apps build/games.img tests/fixtures/jogo/JOGO.EXE
+qemu-system-i386 -machine pc -cpu 486 -m 64 -boot order=d \
+  -cdrom build/dos-station.iso -serial stdio -nic none \
+  -device ich9-ahci,id=sata -drive if=none,id=data,format=raw,file=build/games.img \
+  -device ide-hd,drive=data,bus=sata.0
+```
+
+Run `OPEN B:\JOGO.EXE` on COM1, then use the number keys and the displayed
+prompts. The executable comes from the separate data disk. The CD has the
+launcher and catalog.
 
 ## Source and media
 

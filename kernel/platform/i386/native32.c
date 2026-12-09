@@ -669,7 +669,13 @@ static int spawn_process(const struct k32_native *native, const struct k32_frame
                          const struct bsd32_v2_spawn_request *in, const struct user_buffer *reply)
 {
     struct k32_v2_process *process = native->process;
-    if (process->is_child || in->format != BSD32_V2_FORMAT_ELF || in->abi_profile != BSD32_V2_MAJOR ||
+#ifdef K32_DOS16
+    bool mz = in->format == BSD32_V2_FORMAT_DOS_MZ;
+#else
+    const bool mz = false;
+#endif
+    if (process->is_child || (!mz && in->format != BSD32_V2_FORMAT_ELF) ||
+        in->abi_profile != (mz ? 0 : BSD32_V2_MAJOR) ||
         in->mode || in->flags || in->memory_max || in->runtime_ns || in->handles_max ||
         in->env || in->envc || in->cwd || in->cwd_bytes || in->inherit || in->inherit_count)
         return V2_NOT_SUPPORTED;
@@ -693,8 +699,13 @@ static int spawn_process(const struct k32_native *native, const struct k32_frame
     if (error) return error;
     error = copy_spawn_args(native, f, in, file, child);
     if (!error) {
-        error = k32_child_load(child, fat, file);
-        if (error == K_EINVAL) error = V2_BAD_FORMAT;
+#ifdef K32_DOS16
+        if (mz) error = k32_child_load_mz(child, fat, file);
+        else
+#endif
+            error = k32_child_load(child, fat, file);
+        if (error == K_EINVAL || (mz && (error == K_ENOSYS || error == K_ERANGE)))
+            error = V2_BAD_FORMAT;
     }
     if (error) {
         k32_child_release(child);

@@ -95,7 +95,7 @@ k32_exception_entry:
     testl %eax, %eax
     jz k32_exception_stop
     movl %ebx, %esp
-#ifdef K32_PROCESSES
+#if defined(K32_PROCESSES) || defined(K32_VM86)
 .globl k32_restore_frame
 k32_restore_frame:
 #endif

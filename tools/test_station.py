@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import select
 import socket
+import struct
 import subprocess
 from tempfile import TemporaryDirectory
 import time
@@ -18,6 +19,8 @@ from station_media import TRUST_FILE, station_files, trust_list
 
 CPUS = ('486', 'qemu32')
 PROMPT = b'B:\\> '
+JOGO = Path(__file__).resolve().parent.parent / 'tests/fixtures/jogo/JOGO.EXE'
+JOGO_SHA256 = '16685c384118920fc94a3e278cb4bff7aff4a0393d007f14bd1e466ffc941340'
 
 
 class Guest:
@@ -150,6 +153,60 @@ def check_trust(qemu, iso, cpu, directory):
     print(f'{cpu}: manual ELF trust, explicit SHA-256 approval, changed shipped file refused')
 
 
+def mz_fixture(payload, *, minimum=16, overlay=0):
+    header = 32
+    size = header + len(payload)
+    return struct.pack('<14H', 0x5a4d, size % 512, (size + 511) // 512, 0, header // 16,
+                       minimum, 0xffff, 0, 0x100, 0, 0, 0, 28, overlay).ljust(header, b'\0') + payload
+
+
+def check_games(qemu, iso, cpu, directory):
+    game = JOGO.read_bytes()
+    assert hashlib.sha256(game).hexdigest() == JOGO_SHA256
+    files = station_files(iso.parent / 'apps')
+    files['JOGO.EXE'] = game
+    invalid = {}
+    for signature in (b'PE\0\0', b'NE', b'LE', b'LX'):
+        fake = bytearray(game)
+        offset = len(game) - 4
+        struct.pack_into('<I', fake, 0x3c, offset)
+        fake[offset:offset + len(signature)] = signature
+        invalid[signature[:2].decode() + '.EXE'] = bytes(fake)
+    invalid.update({
+        'SHORT.EXE': game[:-1],
+        'OVL.EXE': mz_fixture(b'\xb8\x00\x4c\xcd\x21', overlay=1),
+        'BIGMEM.EXE': mz_fixture(b'\xb8\x00\x4c\xcd\x21', minimum=0x4000),
+    })
+    files.update(invalid)
+    files['HALT.EXE'] = mz_fixture(b'\xf4')
+    files['CHECK.COM'] = b'\xb8\x07\x4c\xcd\x21'
+    disk = directory / 'game.img'
+    disk.write_bytes(build_volume(files, image(journal=2))[0])
+    with boot(qemu, iso, cpu, directory, disk) as guest:
+        guest.wait_serial(PROMPT)
+        for name in invalid:
+            output = guest.command(fr'OPEN B:\{name}')
+            assert b'OML: unsupported or malformed DOS executable' in output, output
+            assert b'EXIT status=-25' in output, output
+        assert b'OML: unsupported DOS operation or guest fault' in guest.command(r'OPEN B:\HALT.EXE')
+        assert b'EXIT status=7' in guest.command(r'DOS B:\CHECK.COM')
+        start = r'OPEN B:\JOGO.EXE' if cpu == '486' else r'RUN B:\OML.ELF B:\JOGO.EXE'
+        guest.serial.sendall(start.encode('ascii') + b'\r')
+        assert b'JOGO DA VELHA - 8086' in guest.wait_serial(b'Opcao: ')
+        guest.serial.sendall(b'1')
+        for row, column in (b'11', b'21', b'12', b'22', b'13'):
+            guest.wait_serial(b'Digite a linha (1-3): ')
+            guest.serial.sendall(bytes([row]))
+            guest.wait_serial(b'Digite a coluna (1-3): ')
+            guest.serial.sendall(bytes([column]))
+        assert b'JOGADOR X VENCEU!' in guest.wait_serial(b'Jogar novamente? (S/N): ')
+        guest.serial.sendall(b'N')
+        end = guest.wait_serial(PROMPT)
+        assert b'Obrigado por jogar!' in end and b'EXIT status=78' in end, end
+        assert b'JOGO.EXE' in guest.command('DIR')
+    print(f'{cpu}: OML played Jogo da Velha through exit; PE, NE, LE, LX and unsupported MZ refused')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('qemu')
@@ -161,6 +218,7 @@ def main():
                 check_desktop(guest)
             print(f'{cpu}: SeaBIOS CD boot, Desktop exit and framebuffer, serial DIR')
             check_trust(args.qemu, args.iso, cpu, Path(work))
+            check_games(args.qemu, args.iso, cpu, Path(work))
 
 
 if __name__ == '__main__':

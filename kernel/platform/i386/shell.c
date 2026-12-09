@@ -422,22 +422,13 @@ _Noreturn void k32_shell(struct k_pmm *pmm, const struct k_hal *hal)
 #ifdef K32_VBE
     k32_vbe_init(hal);
 #endif
-    int mount_error = k32_volume_init(pmm,&app_hal,e ? NULL : disk);
-    if (!e) e = mount_error;
 #ifdef K32_RELEASE_MEDIA
-    if (e) {
-        e = k32_volume_init(pmm, &app_hal, k32_boot_disk());
-        if (!e) k_log(hal,"BOOT APPLICATIONS B: FAT16 MOUNT OK (RAM)\n");
-    }
+    int mount_error = k32_volume_init(pmm, &app_hal, k32_boot_disk());
+    if (!mount_error) k_log(hal, "BOOT APPLICATIONS B: FAT16 MOUNT OK (RAM)\n");
+#else
+    int mount_error = k32_volume_init(pmm, &app_hal, e ? NULL : disk);
 #endif
-    if (e) error("B: unavailable, mount error=",e);
-    uint32_t baseline = pmm->available;
-    field(hal,"B: mount=",e);
-    field(hal," dma_pages=",ahci_stats()->dma_pages);
-    field(hal," storage_pages=",before-baseline);
-    field(hal," baseline=",baseline);
-    k_log(hal,"\n");
-    if (!e) {
+    if (!mount_error) {
         static const char desktop[] = "B:\\DESKTOP.ELF";
         const struct k32_shell_command startup = {
             .kind = SHELL_RUN, .budget = 256, .argc = 1,
@@ -446,6 +437,20 @@ _Noreturn void k32_shell(struct k_pmm *pmm, const struct k_hal *hal)
         k_log(&console, "Autostart B:\\DESKTOP.ELF\n");
         run(&startup, &last);
     }
+#ifdef K32_RELEASE_MEDIA
+    if (!e) {
+        int external = k32_volume_replace(disk);
+        if (!external) mount_error = K_OK;
+        else error("External B: mount error=", external);
+    }
+#endif
+    if (mount_error) error("B: unavailable, mount error=", mount_error);
+    uint32_t baseline = pmm->available;
+    field(hal,"B: mount=",mount_error);
+    field(hal," dma_pages=",ahci_stats()->dma_pages);
+    field(hal," storage_pages=",before-baseline);
+    field(hal," baseline=",baseline);
+    k_log(hal,"\n");
     for (;;) {
 #if K32_OHCI_TEST == 7
         flags = device_enable_ticks();

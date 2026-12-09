@@ -12,10 +12,10 @@ from tempfile import TemporaryDirectory
 
 from kernel32_image import APP_DATA, APP_SECTORS, SECTOR, inspect
 from make_kernel32_disk import build_volume
-from make_test_disk import image
+from make_test_disk import image, write_sparse
 
 ROOT = Path(__file__).resolve().parent.parent
-APPLICATIONS = ('DESKTOP.ELF', 'COMMAND.ELF', 'FILEMAN.ELF', 'VIDEO.ELF', 'COPYCHK.ELF')
+APPLICATIONS = ('DESKTOP.ELF', 'COMMAND.ELF', 'FILEMAN.ELF', 'VIDEO.ELF', 'COPYCHK.ELF', 'OML.ELF')
 LIBRARIES = ('LIBC.SO', 'LIBM.SO')
 NOTICES = {
     'LICENSE.TXT': ROOT / 'LICENSE',
@@ -28,6 +28,7 @@ CONFIG = {
 ISO_DATE = '2026010100000000'
 TRUST_FILE = 'ELFTRUST.LST'
 TRUST_MODE = 'ElfTrustmode=manual'
+CATALOG = {'README.md', 'images/jogo-da-velha.png', 'images/hangman.png'}
 
 
 def elf32(data, name, kind, *, native=True):
@@ -90,6 +91,17 @@ def volume(directory, output):
     output.write_bytes(build_volume(files, disk)[0])
 
 
+def data_disk(directory, output, extras):
+    files = station_files(directory)
+    for path in extras:
+        name = path.name.upper()
+        if name in files:
+            raise ValueError(f'duplicate FAT16 file: {name}')
+        files[name] = path.read_bytes()
+    disk, _ = build_volume(files, image(journal=2))
+    write_sparse(output, disk, exclusive=True)
+
+
 def application_volume(boot):
     sectors = inspect(boot)['applications']['prefix_sectors']
     return boot[APP_DATA:APP_DATA + sectors * SECTOR].ljust(APP_SECTORS * SECTOR, b'\0')
@@ -115,6 +127,10 @@ def create_iso(xorriso, boot, kernel, fallback, output):
         shutil.copyfile(boot, tree / 'BOOT.IMG')
         for name, source in NOTICES.items():
             shutil.copyfile(source, tree / name)
+        for name in sorted(CATALOG):
+            destination = tree / 'GAMES' / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / 'games' / name, destination)
         staged = temporary / 'station.iso'
         subprocess.run([xorriso, '-as', 'mkisofs', '-quiet', '-V', 'DOS_STATION',
                         '-R', '-uid', '0', '-gid', '0', '-file-mode', '0444', '-dir-mode', '0555',
@@ -137,11 +153,17 @@ def audit(xorriso, iso):
                        if line.startswith('El Torito boot img')]
         if len(boot_images) != 1 or boot_images[0][6:9] != ['BIOS', 'y', 'fd1.4']:
             raise ValueError(f'expected one 1.44 MiB El Torito BIOS image: {boot_images}')
-        if {path.name for path in tree.iterdir()} != {'BOOT.IMG', *NOTICES}:
+        if {path.name for path in tree.iterdir()} != {'BOOT.IMG', 'GAMES', *NOTICES}:
             raise ValueError('unexpected ISO root inventory')
         for name, source in NOTICES.items():
             if (tree / name).read_bytes() != source.read_bytes():
                 raise ValueError(f'{name}: missing or altered ISO notice')
+        catalog = tree / 'GAMES'
+        if {path.relative_to(catalog).as_posix() for path in catalog.rglob('*') if path.is_file()} != CATALOG:
+            raise ValueError('unexpected game catalog inventory')
+        for name in CATALOG:
+            if (catalog / name).read_bytes() != (ROOT / 'games' / name).read_bytes():
+                raise ValueError(f'{name}: altered game catalog content')
         boot = (tree / 'BOOT.IMG').read_bytes()
         files = read_application_volume(application_volume(boot), temporary)
         app_inventory(files)
@@ -158,6 +180,10 @@ def main():
     trust = subcommands.add_parser('trust-header')
     trust.add_argument('directory', type=Path)
     trust.add_argument('output', type=Path)
+    disk = subcommands.add_parser('disk')
+    disk.add_argument('directory', type=Path)
+    disk.add_argument('output', type=Path)
+    disk.add_argument('files', type=Path, nargs='*')
     iso = subcommands.add_parser('iso')
     iso.add_argument('xorriso')
     for name in ('boot', 'kernel', 'fallback', 'output'):
@@ -171,6 +197,8 @@ def main():
             volume(args.directory, args.output)
         elif args.command == 'trust-header':
             trust_header(args.directory, args.output)
+        elif args.command == 'disk':
+            data_disk(args.directory, args.output, args.files)
         elif args.command == 'iso':
             create_iso(args.xorriso, args.boot, args.kernel, args.fallback, args.output)
         else:
