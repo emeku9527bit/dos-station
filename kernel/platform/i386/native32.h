@@ -58,6 +58,7 @@ struct k32_v2_process {
     size_t argc;
 #ifdef K32_PROCESSES
     struct k32_child *child;
+    const struct k32_v2_process *parent;
     bool is_child;
     uint32_t wait_reply;
     uint32_t console_wait_reply;

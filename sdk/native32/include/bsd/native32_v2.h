@@ -102,6 +102,15 @@ static inline int32_t bsd32_v2_resize(uint64_t handle, uint64_t bytes)
     return bsd32_v2_call(BSD32_V2_SYS_RESIZE, &in, sizeof(in), 0, 0);
 }
 
+static inline int32_t bsd32_v2_file_replace(const char *path, uint32_t path_bytes,
+                                           const void *data, uint32_t length)
+{
+    const struct bsd32_v2_file_replace_request in = {
+        BSD32_V2_HEADER(struct bsd32_v2_file_replace_request),
+        (uintptr_t)path, path_bytes, (uintptr_t)data, length};
+    return bsd32_v2_call(BSD32_V2_SYS_FILE_REPLACE, &in, sizeof(in), 0, 0);
+}
+
 static inline int32_t bsd32_v2_unlink(const char *path, uint32_t length)
 {
     const struct bsd32_v2_unlink_request in = {

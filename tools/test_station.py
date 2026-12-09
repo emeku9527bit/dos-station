@@ -134,9 +134,51 @@ def check_desktop(guest):
     assert b'DESKTOP.ELF' in guest.command('DIR')
 
 
+def check_command(guest):
+    prompt = b'CMD> '
+    guest.serial.sendall(b'RUN B:\\COMMAND.ELF\r')
+    assert b'COMMAND.ELF READY' in guest.wait_serial(prompt)
+
+    def command(line, *markers):
+        guest.serial.sendall(line.encode('ascii') + b'\r')
+        output = guest.wait_serial(prompt)
+        for marker in markers:
+            assert marker in output, (line, marker, output)
+        return output
+
+    command('help', b'HELP  DIR  TYPE NAME.EXT  DEL NAME.EXT  EXIT', b'WRITE NAME.EXT TEXT')
+    body = b'Keep   "these" quotes'
+    command(r'write B:/./MATCH.TXT Keep   "these" quotes', b'Written\r\n')
+    command(r'type "B:\MATCH.TXT"', b'\r\n' + body + b'\r\n')
+    command('dir', b'\r\nMATCH.TXT\r\n')
+    command('open "b:/MATCH.TXT"', body, b'RUN status=0')
+    command('run FILEMAN.ELF b:match.txt', body, b'RUN status=0')
+    command('write MATCH.TXT shorter', b'Written\r\n')
+    command('type MATCH.TXT', b'\r\nshorter\r\n')
+    command('write MATCH.TXT ' + 'x' * 120, b'Line too long')
+    command('type MATCH.TXT', b'\r\nshorter\r\n')
+    command('del MATCH.TXT', b'Deleted\r\n')
+    command('type MATCH.TXT', b'File not found')
+    assert b'\r\nMATCH.TXT\r\n' not in command('dir')
+    command('open FILE.BIN', b'No file association')
+    command('open MATCH.TXT EXTRA', b'Usage: OPEN')
+    command('run MISSING.ELF', b'RUN load error=-2')
+    command('run FILEMAN.ELF "missing quote', b'Invalid RUN arguments')
+    command('dir extra', b'Unexpected argument')
+    command('unknown', b'Unknown command')
+
+    output = guest.command('exit')
+    assert b'COMMAND.ELF EXIT OK' in output and b'EXIT status=0' in output, output
+    assert b'EXIT status=0' in guest.command(r'RUN B:\COMMAND.ELF WRITE B:\PAIR.TXT "one two"')
+    output = guest.command(r'RUN B:\COMMAND.ELF TYPE B:\PAIR.TXT')
+    assert b'\r\none two\r\n' in output and b'EXIT status=0' in output, output
+    assert b'EXIT status=-5' in guest.command(r'RUN B:\COMMAND.ELF OPEN B:\MISSING.TXT')
+
+
 def check_trust(qemu, iso, cpu, directory):
     files = station_files(iso.parent / 'apps')
     files['TEST.ELF'] = files['DESKTOP.ELF']
+    files['CMDALT.ELF'] = files['COMMAND.ELF']
     original = files['VIDEO.ELF']
     files['VIDEO.ELF'] = original[:-1] + bytes([original[-1] ^ 1])
     # Editing the on-disk description cannot amend the compiled allowlist.
@@ -158,6 +200,15 @@ def check_trust(qemu, iso, cpu, directory):
         assert b'ELFTRUST added' in guest.command(fr'ELFTRUST ADD B:\TEST.ELF {digest}')
         assert b'B:\\TEST.ELF' in guest.command('ELFTRUST')
         assert b'EXIT status=0' in guest.command(r'RUN /BUDGET:256 B:\TEST.ELF')
+        command_digest = hashlib.sha256(files['COMMAND.ELF']).hexdigest()
+        assert b'ELFTRUST added' in guest.command(fr'ELFTRUST ADD B:\CMDALT.ELF {command_digest}')
+        guest.serial.sendall(b'RUN B:\\COMMAND.ELF\r')
+        guest.wait_serial(b'CMD> ')
+        guest.serial.sendall(b'RUN B:\\CMDALT.ELF WRITE B:\\COMMAND.ELF blocked\r')
+        output = guest.wait_serial(b'CMD> ')
+        assert b'RUN status=-19' in output, output
+        guest.command('EXIT')
+        assert command_digest.encode() in guest.command(r'ELFTRUST HASH B:\COMMAND.ELF')
     print(f'{cpu}: manual ELF trust, explicit SHA-256 approval, changed shipped file refused')
 
 
@@ -225,7 +276,9 @@ def main():
             with boot(args.qemu, args.iso, cpu, Path(work)) as guest:
                 check_fileman_autostart(guest)
                 check_desktop(guest)
+                check_command(guest)
             print(f'{cpu}: SeaBIOS CD boot, Fileman autostart and directory, manual Desktop framebuffer')
+            print(f'{cpu}: COMMAND.ELF built-ins, quoted paths, WRITE replacement, child runs and exit')
             check_trust(args.qemu, args.iso, cpu, Path(work))
             check_games(args.qemu, args.iso, cpu, Path(work))
 

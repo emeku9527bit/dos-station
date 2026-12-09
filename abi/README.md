@@ -17,3 +17,18 @@ argument carries up to 126 bytes of DOS command tail. The kernel stages
 the referenced bytes and checks the MZ layout before it creates a VM86
 execution context. `process_wait` reports the DOS exit status or a guest
 fault. See the [SDK](../sdk/native32/README.md).
+
+## Native32 atomic file replacement
+
+The proposed Native32 v2 `file_replace` service at `0x0116` supports the
+`COMMAND.ELF WRITE` operation. `abi_query` reports a 40-byte request, zero
+reply bytes and a 4,096-byte payload limit. The fields after the versioned
+header are the user path address and length, followed by the user buffer
+address and length. A zero-length buffer uses a null address.
+
+The path resolves to a regular root file on prepared FAT16 B:. The service
+snapshots the input and uses the existing journaled replacement to create
+the file or publish its complete contents. It checks the caller and its
+foreground parent for open references or execution from the target file.
+It returns the storage error, including `UNCERTAIN` on ambiguous publication.
+The volume geometry can impose a smaller limit than the ABI.

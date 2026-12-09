@@ -624,6 +624,32 @@ static int transfer_buffer(const struct k32_native *native, const struct k32_fra
     return K_OK;
 }
 
+static int replace_file(const struct k32_native *native, const struct k32_frame *f,
+                        const struct bsd32_v2_file_replace_request *in)
+{
+    if (in->length > sizeof(file_stage)) return K_ERANGE;
+    if (!in->length && in->buffer) return K_EINVAL;
+    char path[BSD32_V2_MAX_PATH + 1];
+    int error = copy_file_path(native, f, in->path, in->path_bytes, path, false);
+    if (error) return error;
+    struct k32_v2_process *process = native->process;
+    if (!process->volume) return K_ENODEV;
+    if (!journal_writable(process->volume)) return K_EROFS;
+    const char *name = path + 3;
+    if (file_name_busy(process, name)) return K_EBUSY;
+#ifdef K32_PROCESSES
+    if (process->parent && process->parent->volume == process->volume &&
+        file_name_busy(process->parent, name)) return K_EBUSY;
+#endif
+    if (!in->length) return k_fat_replace(process->volume, name, NULL, 0);
+
+    struct user_buffer input;
+    error = transfer_buffer(native, f, &input, in->buffer, (uint32_t)in->length, false);
+    if (error) return error;
+    gather(&input, file_stage);
+    return k_fat_replace(process->volume, name, file_stage, (size_t)in->length);
+}
+
 #ifdef K32_PROCESSES
 static int copy_spawn_args(const struct k32_native *native, const struct k32_frame *f,
                            const struct bsd32_v2_spawn_request *in, const struct k32_v2_open_object *file,
@@ -712,6 +738,7 @@ static int spawn_process(const struct k32_native *native, const struct k32_frame
         return error;
     }
     process->child = child;
+    child->process.parent = process;
     *object = (struct k32_v2_open_object){.child_handle = true};
     install_handle(process, slot, object);
     const struct bsd32_v2_spawn_reply out = {
@@ -1843,6 +1870,7 @@ static int v2_dispatch(const struct k32_native *native, struct k32_user_run *run
         struct bsd32_v2_flush_request flush;
         struct bsd32_v2_resize_request resize;
         struct bsd32_v2_unlink_request unlink;
+        struct bsd32_v2_file_replace_request file_replace;
         struct bsd32_v2_rename_request rename;
         struct bsd32_v2_stat_request stat;
         struct bsd32_v2_handle_stat_request handle_stat;
@@ -1960,6 +1988,8 @@ static int v2_dispatch(const struct k32_native *native, struct k32_user_run *run
         return resize_file(native->process, &request.resize);
     case BSD32_V2_SYS_UNLINK:
         return unlink_file(native, f, &request.unlink);
+    case BSD32_V2_SYS_FILE_REPLACE:
+        return replace_file(native, f, &request.file_replace);
     case BSD32_V2_SYS_RENAME:
         return rename_file(native, f, &request.rename);
     case BSD32_V2_SYS_STAT:

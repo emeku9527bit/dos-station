@@ -25,6 +25,18 @@ Desktop. `HELP` lists the commands. The built-in B: volume keeps changes in
 RAM. An AHCI disk with a compatible journaled FAT16 B: volume provides
 persistent storage.
 
+## COMMAND.ELF
+
+`RUN B:\COMMAND.ELF` opens `CMD>`. It supports the same commands as the
+Kernel64 release shell for the FAT16 root directory. Use `HELP`, `DIR`,
+`TYPE`, `WRITE`, `DEL`, `OPEN`, `RUN` and `EXIT`. Quote a DOS pathname if
+needed. At the prompt, `WRITE` preserves internal spaces and literal quotes
+in the text after the pathname. A write replaces the file in one FAT16
+journal transaction.
+
+`OPEN` resolves file associations on the mounted B: volume. `RUN` starts
+Native32 applications admitted by ElfTrust. `EXIT` returns to `B:\>`.
+
 ## ELF trust
 
 `ElfTrustmode=manual` is the default. `ELFTRUST` displays the approved

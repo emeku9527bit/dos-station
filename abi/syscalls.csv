@@ -24,6 +24,7 @@ number,name,args,status
 0x0112,range_lock,handle;start;length;kind;deadline,PROPOSED
 0x0113,range_unlock,handle;start;length,PROPOSED
 0x0114,file_publish,path;buffer;length,PROPOSED
+0x0116,file_replace,path;buffer;length,PROPOSED
 0x0202,dir_open,path;flags,PROPOSED
 0x0203,dir_next,iterator;entries,PROPOSED
 0x0204,cwd_get,drive;path,PROPOSED

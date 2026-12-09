@@ -440,6 +440,12 @@
         16
       ]
     ],
+    "file_replace_request": [
+      ["path", "u64", 8],
+      ["path_bytes", "u64", 16],
+      ["buffer", "u64", 24],
+      ["length", "u64", 32]
+    ],
     "rename_request": [
       [
         "source",
@@ -1404,6 +1410,7 @@
       null,
       15
     ],
+    "file_replace": ["file_replace_request", null, 4096],
     "rename": [
       "rename_request",
       null,
