@@ -3,7 +3,7 @@ SDK := sdk/native32
 C_MAIN := 1
 SDK_TOOLS := tools/build_native32.sh tools/mark_native_elf.py tools/gen_native32_syscalls.py tools/gen_native32_v2.py
 SDK_INPUTS := $(SDK_TOOLS) $(SDK)/crt0.S $(SDK)/v2.c $(SDK)/linker.ld \
-	$(wildcard $(SDK)/include/bsd/*.h sdk/common/path/*.h libc/include/*.h) \
+	$(wildcard $(SDK)/include/bsd/*.h sdk/common/path/*.h sdk/common/ui/*.h libc/include/*.h) \
 	abi/syscalls.csv abi/native32-v2.json
 
 $(SDK_BUILD)/bsd32-syscalls.h: abi/syscalls.csv tools/gen_native32_syscalls.py
@@ -18,8 +18,8 @@ $(SDK_BUILD)/bsd32-system-version.h: tools/gen_kernel32_version.py
 	@mkdir -p "$(@D)"
 	$(PYTHON) tools/gen_kernel32_version.py "$@" kernel32-station
 
-$(APP_DIR)/DESKTOP.ELF: apps/desktop/main.c apps/desktop/menu_font.h
-$(APP_DIR)/COMMAND.ELF: apps/command/native32.c apps/native_v2_directory.h
+$(APP_DIR)/DESKTOP.ELF: apps/desktop/main.c apps/desktop/view.h apps/desktop/menu_font.h apps/native_v2_process.h
+$(APP_DIR)/COMMAND.ELF: apps/command/native32.c apps/native_v2_directory.h apps/native_v2_process.h
 $(APP_DIR)/FILEMAN.ELF: apps/fileman/main.c apps/native_v2_directory.h
 $(APP_DIR)/VIDEO.ELF: apps/video/main.c apps/video/ppm.h
 $(APP_DIR)/OML.ELF: apps/oml/main.c
@@ -29,7 +29,6 @@ $(APPS): $(SDK_INPUTS) apps/native_v2_display.h apps/native_v2_io.h mk/native32.
 	NATIVE32_ABI=2 NATIVE32_MAIN=$(C_MAIN) CC="$(CC)" LD="$(LD)" PYTHON="$(PYTHON)" \
 		sh tools/build_native32.sh "$(filter apps/%.c,$^)" "$@" $(filter %.a,$^)
 
-$(APP_DIR)/DESKTOP.ELF: $(SDK_BUILD)/udiv64.a
 $(SDK_BUILD)/udiv64.o: $(SDK)/libc/udiv64.c mk/native32.mk
 	@mkdir -p "$(@D)"
 	$(CC) $(COMMON_CFLAGS) $(SOFT_FLOAT) -c "$<" -o "$@"

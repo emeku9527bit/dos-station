@@ -44,8 +44,9 @@ static int read_input(void)
     }
     if (serial >= 0 || serial == K32_SERIAL_LOSS || !keyboard_ready) return serial;
     int key = k32_ps2_keyboard_read();
-    if (key == K32_PS2_KEY_UP) {
-        key_tail = "[A";
+    static const char *const cursor_keys[] = {"[A", "[B", "[C", "[D"};
+    if (key >= K32_PS2_KEY_UP && key <= K32_PS2_KEY_LEFT) {
+        key_tail = cursor_keys[key - K32_PS2_KEY_UP];
         return '\033';
     }
     return key;

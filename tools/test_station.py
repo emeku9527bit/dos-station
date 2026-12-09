@@ -181,18 +181,55 @@ def check_history(guest):
     assert b'HELP  DIR' in guest.wait_serial(COMMAND_PROMPT)
 
 
+def wait_pixel(guest, name, x, y, rgb):
+    deadline = time.monotonic() + 6
+    expected = bytes.fromhex(rgb)
+    while True:
+        width, height, pixels = screen(guest, name)
+        assert (width, height) == (640, 480)
+        offset = (y * width + x) * 3
+        if pixels[offset:offset + 3] == expected:
+            return pixels
+        if time.monotonic() >= deadline:
+            raise AssertionError(f'{name}: pixel ({x}, {y}) {pixels[offset:offset + 3].hex()} != {rgb}')
+        time.sleep(0.03)
+
+
 def check_desktop(guest):
-    console = guest.command(r'RUN B:\DESKTOP.ELF', COMMAND_PROMPT)
-    assert b'RUN status=0' in console, console
-    width, height, pixels = screen(guest, 'desktop.ppm')
-    assert width >= 640 and height >= 400
+    guest.serial.sendall(b'RUN B:\\DESKTOP.ELF\r')
+    guest.wait_serial(b'DESKTOP.ELF READY\r\n')
+    wait_pixel(guest, 'desktop.ppm', 10, 66, '3946a0')
+    wait_pixel(guest, 'desktop.ppm', 56, 108, 'f6cb65')
 
-    def pixel(x, y):
-        offset = 3 * ((y * height // 400) * width + x * width // 640)
-        return pixels[offset:offset + 3]
+    guest.key('right')
+    wait_pixel(guest, 'desktop-focus.ppm', 332, 70, 'a8f1e1')
+    guest.key('ret')
+    wait_pixel(guest, 'desktop-programs.ppm', 85, 102, '242f78')
+    guest.key('down')
+    wait_pixel(guest, 'desktop-command-row.ppm', 85, 129, '242f78')
+    guest.key('down')
+    wait_pixel(guest, 'desktop-fileman-row.ppm', 85, 156, '242f78')
+    guest.key('ret')
+    output = guest.wait_serial(b'ELFTRUST.LST\r\n')
+    assert b'FILEMAN.ELF\r\n' in output, output
+    wait_pixel(guest, 'desktop-return.ppm', 85, 156, '242f78')
+    guest.key('esc')
+    wait_pixel(guest, 'desktop-home.ppm', 85, 156, '3946a0')
 
-    assert pixel(70, 45) == bytes.fromhex('112730')
-    assert pixel(334, 136) == bytes.fromhex('71e2cc')
+    guest.key('left')
+    guest.key('down')
+    wait_pixel(guest, 'desktop-text-focus.ppm', 30, 175, 'a8f1e1')
+    guest.key('ret')
+    wait_pixel(guest, 'desktop-text-files.ppm', 85, 102, '242f78')
+    guest.key('ret')
+    # The first byte in ASSOC.INI is '['. Its upper-left stroke is at x=90.
+    wait_pixel(guest, 'desktop-preview.ppm', 90, 102, '10192f')
+    guest.key('esc')
+    wait_pixel(guest, 'desktop-back-to-files.ppm', 85, 102, '242f78')
+    guest.key('esc')
+    wait_pixel(guest, 'desktop-back-home.ppm', 85, 156, '3946a0')
+    guest.key('esc')
+    assert b'RUN status=0' in guest.wait_serial(COMMAND_PROMPT)
     assert b'DESKTOP.ELF' in guest.command('DIR', COMMAND_PROMPT)
     check_screen_text(guest, 'restored-console.ppm', 'CMD>')
 
@@ -234,7 +271,7 @@ def check_command(guest):
 
 def check_trust(qemu, iso, cpu, directory):
     files = station_files(iso.parent / 'apps')
-    files['TEST.ELF'] = files['DESKTOP.ELF']
+    files['TEST.ELF'] = files['FILEMAN.ELF']
     files['CMDALT.ELF'] = files['COMMAND.ELF']
     original = files['VIDEO.ELF']
     files['VIDEO.ELF'] = original[:-1] + bytes([original[-1] ^ 1])
@@ -347,6 +384,7 @@ def main():
                 check_desktop(guest)
                 check_command(guest)
             print(f'{cpu}: COMMAND.ELF boot to the display and COM1, history through PS/2 and COM1')
+            print(f'{cpu}: graphical Desktop navigation, text preview and foreground process return')
             print(f'{cpu}: COMMAND.ELF built-ins, quoted paths, WRITE replacement, child runs and exit')
             check_startup_data_disk(args.qemu, args.iso, cpu, Path(work))
             check_trust(args.qemu, args.iso, cpu, Path(work))

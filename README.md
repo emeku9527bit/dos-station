@@ -39,6 +39,19 @@ Native32 applications admitted by ElfTrust. Use `RUN B:\DESKTOP.ELF` for
 the graphical Desktop or `RUN B:\FILEMAN.ELF` to list files with Fileman.
 `EXIT` returns to the supervisor prompt `B:\>`.
 
+## DESKTOP.ELF
+
+Run `RUN B:\DESKTOP.ELF` at `CMD>`. The desktop takes its layout cues from
+[Costa GUI](https://github.com/jacobpalm/costa), with a toolbar, application
+icons, and a graphical file picker. Use the arrow keys or Tab to select a
+shortcut, Enter to open it, and Esc to go back or exit. In a file list, Left
+and Right move by one page.
+
+Files shows the FAT16 root of B:. Run program, Text viewer and Pictures
+filter that list. Open an ELF to start it in the foreground under ElfTrust,
+a text file to preview its first page, or a PPM image to open it in Video.
+After a program exits, the desktop restores the previous view.
+
 ## ELF trust
 
 `ElfTrustmode=manual` is the default. At `B:\>`, `ELFTRUST` displays the

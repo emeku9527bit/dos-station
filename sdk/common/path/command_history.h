@@ -4,7 +4,8 @@
 
 #include <stddef.h>
 
-enum { COMMAND_LINE_BYTES = 127, COMMAND_HISTORY_LINES = 32, COMMAND_KEY_UP = 256 };
+enum { COMMAND_LINE_BYTES = 127, COMMAND_HISTORY_LINES = 32 };
+enum { COMMAND_KEY_UP = 256, COMMAND_KEY_DOWN, COMMAND_KEY_RIGHT, COMMAND_KEY_LEFT };
 enum command_escape { COMMAND_TEXT, COMMAND_ESCAPE, COMMAND_CURSOR, COMMAND_PARAMETERS };
 
 struct command_history {
@@ -55,7 +56,7 @@ static inline int command_input_key(enum command_escape *escape, unsigned char k
             return 0;
         }
         if (key >= '@' && key <= '~')
-            return previous == COMMAND_CURSOR && key == 'A' ? COMMAND_KEY_UP : 0;
+            return previous == COMMAND_CURSOR && key >= 'A' && key <= 'D' ? COMMAND_KEY_UP + key - 'A' : 0;
     }
     return key;
 }

@@ -62,7 +62,7 @@ struct k32_v2_process {
 #ifdef K32_PROCESSES
     struct k32_child *child;
     const struct k32_v2_process *parent;
-    bool is_child;
+    uint8_t depth;
     uint32_t wait_reply;
     uint32_t console_wait_reply;
     uint64_t console_deadline;

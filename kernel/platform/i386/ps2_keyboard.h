@@ -4,7 +4,7 @@
 
 #include <stdbool.h>
 
-enum { K32_PS2_KEY_UP=256 };
+enum { K32_PS2_KEY_UP = 256, K32_PS2_KEY_DOWN, K32_PS2_KEY_RIGHT, K32_PS2_KEY_LEFT };
 
 bool k32_ps2_keyboard_init(void);
 int k32_ps2_keyboard_read(void);

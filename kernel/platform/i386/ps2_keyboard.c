@@ -151,8 +151,14 @@ static int scan_character(uint8_t scan) {
   }
   if (released || (keyboard.modifiers & (LEFT_ALT | RIGHT_ALT)))
     return -1;
-  if (extended && scan == 0x75)
-    return K32_PS2_KEY_UP;
+  if (extended) {
+    switch (scan) {
+    case 0x75: return K32_PS2_KEY_UP;
+    case 0x72: return K32_PS2_KEY_DOWN;
+    case 0x74: return K32_PS2_KEY_RIGHT;
+    case 0x6b: return K32_PS2_KEY_LEFT;
+    }
+  }
   if (extended && scan != 0x5a && scan != 0x4a)
     return -1;
   if (scan >= sizeof(keys) / sizeof(keys[0]))

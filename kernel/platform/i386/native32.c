@@ -641,8 +641,8 @@ static int replace_file(const struct k32_native *native, const struct k32_frame 
     const char *name = path + 3;
     if (file_name_busy(process, name)) return K_EBUSY;
 #ifdef K32_PROCESSES
-    if (process->parent && process->parent->volume == process->volume &&
-        file_name_busy(process->parent, name)) return K_EBUSY;
+    for (const struct k32_v2_process *parent = process->parent; parent; parent = parent->parent)
+        if (parent->volume == process->volume && file_name_busy(parent, name)) return K_EBUSY;
 #endif
     if (!in->length) return k_fat_replace(process->volume, name, NULL, 0);
 
@@ -703,7 +703,9 @@ static int spawn_process(const struct k32_native *native, const struct k32_frame
 #else
     const bool mz = false;
 #endif
-    if (process->is_child || (!mz && in->format != BSD32_V2_FORMAT_ELF) ||
+    /* COMMAND -> Desktop -> one foreground application. The supervisor
+     * keeps the suspended frames on its bounded kernel stack. */
+    if (process->depth >= 2 || (!mz && in->format != BSD32_V2_FORMAT_ELF) ||
         in->abi_profile != (mz ? 0 : BSD32_V2_MAJOR) ||
         in->mode || in->flags || in->memory_max || in->runtime_ns || in->handles_max ||
         in->env || in->envc || in->cwd || in->cwd_bytes || in->inherit || in->inherit_count)
@@ -742,11 +744,12 @@ static int spawn_process(const struct k32_native *native, const struct k32_frame
     }
     process->child = child;
     child->process.parent = process;
+    child->process.depth = process->depth + 1;
     *object = (struct k32_v2_open_object){.child_handle = true};
     install_handle(process, slot, object);
     const struct bsd32_v2_spawn_reply out = {
         .header = WIRE_HEADER(struct bsd32_v2_spawn_reply), .handle = slot->handle,
-        .process_index = 2, .process_generation = child->process.generation,
+        .process_index = 1u + child->process.depth, .process_generation = child->process.generation,
     };
     scatter(reply, &out, sizeof(out));
     return K_OK;
@@ -822,7 +825,7 @@ static int wait_console(const struct k32_native *native, const struct k32_frame 
                         const struct bsd32_v2_wait_many_request *in, const struct user_buffer *reply)
 {
     struct k32_v2_process *process = native->process;
-    if (process->is_child || !native->console_input_state || !native->ticks || !native->idle)
+    if (!native->console_input_state || !native->ticks || !native->idle)
         return V2_NOT_SUPPORTED;
     if (!in->count || in->reserved) return K_EINVAL;
     if (in->count != 1) return V2_LIMIT;
@@ -870,11 +873,11 @@ int k32_native_complete_console_wait(const struct k32_native *native)
 static uint64_t process_index(const struct k32_v2_process *process)
 {
 #ifdef K32_PROCESSES
-    if (process->is_child) return 2;
+    return 1u + process->depth;
 #else
     (void)process;
-#endif
     return 1;
+#endif
 }
 
 static int system_version(const struct k32_native *native, const struct k32_frame *f,

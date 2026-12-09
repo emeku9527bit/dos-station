@@ -379,7 +379,7 @@ int k32_child_load(struct k32_child *child, struct k_fat *fat, const struct k32_
     if (error) return error;
     memcpy(child->name, file->name, sizeof(child->name));
     child->process = (struct k32_v2_process){
-        .volume = volume, .image = &child->image, .is_child = true,
+        .volume = volume, .image = &child->image,
         .executing_name = instance ? NULL : child->name,
         .startup_on_usb = instance != 0, .cwd_usb_instance = instance,
         .argv = child->args, .argc = child->argc,
@@ -430,6 +430,7 @@ void k32_child_run(struct k32_child *child)
 #endif
     const struct k32_native native = native_app(&child->image, &child->process);
     if (k32_run_loaded(&native, child->stack, K32_USER_MAX_BUDGET, &child->result)) __builtin_trap();
+    if (child->process.child) k32_child_release(child->process.child);
     if (child->process.owns_console_input) native.reset_console_input();
     memset(&child->process, 0, sizeof(child->process));
     unload_child(child, &loader);
