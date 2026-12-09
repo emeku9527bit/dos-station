@@ -22,7 +22,9 @@ static const char *const choices[CHOICE_COUNT] = {
 struct desktop_file { char name[13]; enum file_kind kind; };
 
 struct desktop {
-  uint64_t display, console;
+  uint64_t display, console, pointer;
+  int pointer_x, pointer_y;
+  bool pointer_down;
   enum panel panel, underneath;
   enum shortcut focus, filter;
   int choice;
@@ -45,6 +47,7 @@ enum {
 static const struct rect dialog = {68, 52, 504, 376};
 static const struct rect dialog_damage = {68, 52, 512, 384};
 static const struct rect close_button = {534, 59, 28, 23};
+static const struct rect notice_button = {242, 262, 156, 26};
 static const struct rect toolbar[] = {{232, 7, 96, 26}, {334, 7, 96, 26}, {532, 7, 96, 26}};
 
 static struct rect shortcut_rect(unsigned index)
@@ -59,6 +62,17 @@ static struct rect row_rect(unsigned row)
 
 static int min(int a, int b) { return a < b ? a : b; }
 static int max(int a, int b) { return a > b ? a : b; }
+
+static bool contains(struct rect r, int x, int y)
+{
+  return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+}
+
+static struct rect cursor_rect(const struct desktop *ui)
+{
+  return (struct rect){ui->pointer_x, ui->pointer_y, min(12, WIDTH - ui->pointer_x),
+                       min(16, HEIGHT - ui->pointer_y)};
+}
 
 static void fill(const struct tile *t, struct rect r, uint32_t color)
 {
@@ -169,7 +183,8 @@ static void draw_home(const struct tile *t, const struct desktop *ui)
   }
   fill(t, (struct rect){0, 444, WIDTH, 2}, PALE);
   fill(t, (struct rect){0, 446, WIDTH, 34}, INK);
-  label(t, 20, 456, "Arrows / Tab  Select     Enter  Open     Esc  Exit", PAPER);
+  label(t, 20, 456, ui->pointer ? "Arrows  Select    Click / Enter  Open    Esc  Exit"
+                               : "Arrows / Tab  Select     Enter  Open     Esc  Exit", PAPER);
 }
 
 static void window(const struct tile *t, const char *title)
@@ -221,7 +236,7 @@ static void draw_panel(const struct tile *t, const struct desktop *ui, enum pane
     fill(t, (struct rect){107, 178, 427, 29}, TEAL);
     label(t, 118, 185, "DOS Station", INK);
     label(t, 118, 222, ui->message, INK);
-    button(t, (struct rect){242, 262, 156, 26}, "OK");
+    button(t, notice_button, "OK");
   } else if (panel == AUTOSTART_PROMPT) {
     window(t, "DESKTOP.CFG");
     for (int i = 0; i < CHOICE_COUNT; ++i) {
@@ -231,6 +246,19 @@ static void draw_panel(const struct tile *t, const struct desktop *ui, enum pane
     }
     label(t, 468, 405, "Enter", INK);
   }
+}
+
+static void draw_cursor(const struct tile *t, const struct desktop *ui)
+{
+  /* The tip is the target of the click. */
+  int x = ui->pointer_x, y = ui->pointer_y;
+  for (int row = 0; row < 12; ++row) {
+    int width = row < 10 ? row + 1 : 7;
+    fill(t, (struct rect){x, y + row, width, 1}, INK);
+    if (row >= 3 && row <= 9) fill(t, (struct rect){x + 1, y + row, width - 3, 1}, WHITE);
+  }
+  fill(t, (struct rect){x + 4, y + 10, 4, 5}, INK);
+  fill(t, (struct rect){x + 5, y + 10, 2, 4}, WHITE);
 }
 
 static int repaint(const struct desktop *ui, struct rect area)
@@ -243,6 +271,7 @@ static int repaint(const struct desktop *ui, struct rect area)
       draw_home(&t, ui);
       if (ui->panel == MESSAGE) draw_panel(&t, ui, ui->underneath);
       draw_panel(&t, ui, ui->panel);
+      if (ui->pointer) draw_cursor(&t, ui);
       int result = present_tile(ui->display, pixels, x, y, t.area.w, t.area.h);
       if (result) return result;
     }

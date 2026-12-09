@@ -3,6 +3,7 @@
 #include <string.h>
 #ifdef K32_PROCESSES
 #include "launch.h"
+#include "ps2_keyboard.h"
 #endif
 
 _Static_assert(BSD32_EFAULT == K_EFAULT && BSD32_EINVAL == K_EINVAL &&
@@ -83,6 +84,7 @@ static const struct service v2_services[] = {
 #ifdef K32_PROCESSES
     BSD32_V2_PROCESS_SERVICES(SERVICE)
     BSD32_V2_CONSOLE_WAIT_SERVICES(SERVICE)
+    BSD32_V2_POINTER_SERVICES(SERVICE)
 #endif
 #if defined(K32_VBE) || defined(K32_PROCESSES)
     BSD32_V2_CLOCK_SERVICES(SERVICE)
@@ -564,6 +566,12 @@ static int close_handle(struct k32_v2_process *process, uint64_t handle)
         process->child = NULL;
     }
 #endif
+#if defined(K32_VBE) && defined(K32_SHELL)
+    if (slot->object->restore_console && !slot->object->references && process->presented_graphics) {
+        process->presented_graphics = false;
+        k32_console_show_text();
+    }
+#endif
     *slot = (struct k32_v2_handle){0};
     --process->handle_count;
     return K_OK;
@@ -800,11 +808,22 @@ int k32_native_complete_wait(const struct k32_native *native)
     return -v2_error(error);
 }
 
-static int console_wait_state(const struct k32_native *native, uint64_t deadline)
+enum input_source { WAIT_CONSOLE = 1, WAIT_POINTER };
+
+static int input_wait_state(const struct k32_native *native, const uint8_t sources[2],
+                            uint64_t deadline, uint32_t *index)
 {
-    int input = native->console_input_state();
-    if (!input) return K_OK;
-    if (input == K32_SERIAL_DISABLED) return K_ENODEV;
+    bool available = false;
+    for (uint32_t i = 0; i < 2 && sources[i]; ++i) {
+        int input = sources[i] == WAIT_CONSOLE ? native->console_input_state() :
+                    k32_ps2_pointer_pending() ? 0 : K32_SERIAL_EMPTY;
+        if (!input) {
+            *index = i;
+            return K_OK;
+        }
+        if (input != K32_SERIAL_DISABLED) available = true;
+    }
+    if (!available) return K_ENODEV;
     if (deadline && deadline != UINT64_MAX) {
         uint64_t ticks = native->ticks();
         if (ticks > UINT64_MAX / K32_NS_PER_TICK || ticks * K32_NS_PER_TICK >= deadline)
@@ -813,58 +832,69 @@ static int console_wait_state(const struct k32_native *native, uint64_t deadline
     return V2_AGAIN;
 }
 
-static void publish_console_ready(const struct user_buffer *reply)
+static void publish_input_ready(const struct user_buffer *reply, uint32_t index)
 {
     const struct bsd32_v2_wait_many_reply out = {
-        .header = WIRE_HEADER(struct bsd32_v2_wait_many_reply), .events = BSD32_V2_WAIT_READABLE,
+        .header = WIRE_HEADER(struct bsd32_v2_wait_many_reply),
+        .index = index, .events = BSD32_V2_WAIT_READABLE,
     };
     scatter(reply, &out, sizeof(out));
 }
 
-static int wait_console(const struct k32_native *native, const struct k32_frame *f,
-                        const struct bsd32_v2_wait_many_request *in, const struct user_buffer *reply)
+static int wait_input(const struct k32_native *native, const struct k32_frame *f,
+                      const struct bsd32_v2_wait_many_request *in, const struct user_buffer *reply)
 {
     struct k32_v2_process *process = native->process;
-    if (!native->console_input_state || !native->ticks || !native->idle)
-        return V2_NOT_SUPPORTED;
+    if (!native->console_input_state || !native->ticks || !native->idle) return V2_NOT_SUPPORTED;
     if (!in->count || in->reserved) return K_EINVAL;
-    if (in->count != 1) return V2_LIMIT;
-    struct bsd32_v2_wait_item item;
-    struct user_buffer record;
-    int error = transfer_buffer(native, f, &record, in->items, sizeof(item), false);
+    struct bsd32_v2_wait_item items[2];
+    if (in->count > sizeof(items) / sizeof(*items)) return V2_LIMIT;
+    struct user_buffer records;
+    int error = transfer_buffer(native, f, &records, in->items, in->count * sizeof(*items), false);
     if (error) return error;
-    gather(&record, &item);
-    if (item.header.size != sizeof(item) || item.header.flags || item.reserved ||
-        item.events != BSD32_V2_WAIT_READABLE) return K_EINVAL;
-    if (item.header.version != BSD32_V2_WIRE_VERSION) return V2_BAD_VERSION;
-    const struct k32_v2_open_object *object = open_object(process, item.handle);
-    if (!object) return V2_BAD_HANDLE;
-    if (!(object->console_access & BSD32_V2_CONSOLE_READ)) return V2_WRONG_TYPE;
+    gather(&records, items);
+    uint8_t sources[2] = {0};
+    for (size_t i = 0; i < in->count; ++i) {
+        const struct bsd32_v2_wait_item *item = &items[i];
+        if (item->header.size != sizeof(*item) || item->header.flags || item->reserved ||
+            item->events != BSD32_V2_WAIT_READABLE) return K_EINVAL;
+        if (item->header.version != BSD32_V2_WIRE_VERSION) return V2_BAD_VERSION;
+        const struct k32_v2_open_object *object = open_object(process, item->handle);
+        if (!object) return V2_BAD_HANDLE;
+        if (object->pointer) sources[i] = WAIT_POINTER;
+        else if (object->console_access & BSD32_V2_CONSOLE_READ) sources[i] = WAIT_CONSOLE;
+        else return V2_WRONG_TYPE;
+    }
+    if (sources[0] == sources[1]) return K_EINVAL;
 
-    error = console_wait_state(native, in->deadline);
-    if (!error) publish_console_ready(reply);
+    uint32_t index;
+    error = input_wait_state(native, sources, in->deadline, &index);
+    if (!error) publish_input_ready(reply, index);
     if (error != V2_AGAIN || !in->deadline) return error;
-    process->console_deadline = in->deadline;
-    process->console_wait_reply = f->edx;
+    memcpy(process->input_sources, sources, sizeof(sources));
+    process->input_deadline = in->deadline;
+    process->input_wait_reply = f->edx;
     return K_OK;
 }
 
-int k32_native_complete_console_wait(const struct k32_native *native)
+int k32_native_complete_input_wait(const struct k32_native *native)
 {
     struct k32_v2_process *process = native->process;
-    uint64_t deadline = process->console_deadline;
-    uint32_t address = process->console_wait_reply;
-    process->console_deadline = 0;
-    process->console_wait_reply = 0;
+    uint64_t deadline = process->input_deadline;
+    uint32_t address = process->input_wait_reply;
+    process->input_deadline = 0;
+    process->input_wait_reply = 0;
     int error;
+    uint32_t index;
     /* The foreground frame is on the supervisor stack. Each idle wake
      * returns with IF clear, so readiness cannot race an input read. */
-    while ((error = console_wait_state(native, deadline)) == V2_AGAIN) native->idle();
+    while ((error = input_wait_state(native, process->input_sources, deadline, &index)) == V2_AGAIN)
+        native->idle();
     if (!error) {
         struct user_buffer reply;
         error = check_buffer(native, &reply, address, sizeof(struct bsd32_v2_wait_many_reply), true);
         if (error == K32_VM_CORRUPT) __builtin_trap();
-        if (!error) publish_console_ready(&reply);
+        if (!error) publish_input_ready(&reply, index);
     }
     return -v2_error(error);
 }
@@ -1002,6 +1032,57 @@ static int record_buffer(const struct k32_native *native, const struct k32_frame
     if (capacity > K_PAGE_SIZE / stride) return K_ERANGE;
     return transfer_buffer(native, f, data, address, (uint32_t)capacity * stride, true);
 }
+
+#ifdef K32_PROCESSES
+static int open_pointer(struct k32_v2_process *process, const struct bsd32_v2_input_open_request *in,
+                        const struct user_buffer *reply)
+{
+    if (in->device_class != BSD32_V2_INPUT_POINTER || in->flags) return V2_NOT_SUPPORTED;
+    for (size_t i = 0; i < BSD32_V2_MAX_OPEN; ++i)
+        if (process->objects[i].references && process->objects[i].pointer) return K_EBUSY;
+    struct k32_v2_open_object *object = free_object(process);
+    struct k32_v2_handle *slot = handle_slot(process, 0);
+    if (!object || !slot || last_handle == UINT64_MAX) return V2_LIMIT;
+    if (!k32_ps2_pointer_open()) return K_ENODEV;
+
+    *object = (struct k32_v2_open_object){.pointer = true};
+    publish_open(process, slot, object, reply);
+    return K_OK;
+}
+
+static int read_pointer(const struct k32_native *native, const struct k32_frame *f,
+                        const struct bsd32_v2_input_read_request *in, const struct user_buffer *reply)
+{
+    const struct k32_v2_open_object *object = open_object(native->process, in->handle);
+    if (!object) return V2_BAD_HANDLE;
+    if (!object->pointer) return V2_WRONG_TYPE;
+    if (in->record_version != BSD32_V2_WIRE_VERSION) return V2_BAD_VERSION;
+    if (in->deadline) return V2_NOT_SUPPORTED;
+    if (!in->capacity || in->stride != sizeof(struct bsd32_v2_pointer_event)) return K_EINVAL;
+    if (in->capacity > BSD32_V2_INPUT_MAX_EVENTS) return V2_LIMIT;
+    struct user_buffer data;
+    int error = record_buffer(native, f, &data, in->records, in->capacity, in->stride);
+    if (error) return error;
+
+    struct bsd32_v2_pointer_event events[BSD32_V2_INPUT_MAX_EVENTS];
+    struct bsd32_v2_input_read_reply out = {.header = WIRE_HEADER(struct bsd32_v2_input_read_reply)};
+    for (size_t i = 0; i < in->capacity; ++i) {
+        struct k32_ps2_pointer_event event;
+        bool lost;
+        if (!k32_ps2_pointer_read(&event, &lost)) break;
+        events[i] = (struct bsd32_v2_pointer_event){
+            .header = WIRE_HEADER(struct bsd32_v2_pointer_event),
+            .delta_x = event.dx, .delta_y = event.dy, .buttons = event.buttons,
+        };
+        ++out.count;
+        out.overflow |= lost;
+    }
+    if (!out.count) return V2_AGAIN;
+    scatter(&data, events, (size_t)out.count * sizeof(*events));
+    scatter(reply, &out, sizeof(out));
+    return K_OK;
+}
+#endif
 
 static int next_directory(const struct k32_native *native, const struct k32_frame *f,
                            const struct bsd32_v2_dir_next_request *in, const struct user_buffer *reply)
@@ -1320,14 +1401,20 @@ static int list_displays(const struct k32_native *native, const struct user_buff
 static int open_display(const struct k32_native *native, const struct bsd32_v2_display_open_request *in,
                         const struct user_buffer *reply)
 {
+#ifdef K32_SHELL
+    if ((in->open_flags & ~BSD32_V2_DISPLAY_RESTORE_CONSOLE) || in->reserved) return K_EINVAL;
+#else
     if (in->open_flags || in->reserved) return K_EINVAL;
+#endif
     if (!native->framebuffer || in->index != BSD32_V2_DISPLAY_INDEX) return K_ENODEV;
     if (in->generation != BSD32_V2_DISPLAY_GENERATION) return K_ESTALE;
     struct k32_v2_process *process = native->process;
     struct k32_v2_handle *slot = handle_slot(process, 0);
     struct k32_v2_open_object *object = free_object(process);
     if (!slot || !object || last_handle == UINT64_MAX) return V2_LIMIT;
-    *object = (struct k32_v2_open_object){.display = true};
+    *object = (struct k32_v2_open_object){
+        .display = true, .restore_console = (in->open_flags & BSD32_V2_DISPLAY_RESTORE_CONSOLE) != 0,
+    };
     publish_open(process, slot, object, reply);
     return K_OK;
 }
@@ -1911,6 +1998,8 @@ static int v2_dispatch(const struct k32_native *native, struct k32_user_run *run
         struct bsd32_v2_spawn_request spawn;
         struct bsd32_v2_join_request wait;
         struct bsd32_v2_wait_many_request wait_many;
+        struct bsd32_v2_input_open_request input_open;
+        struct bsd32_v2_input_read_request input_read;
 #endif
 #ifdef K32_VBE
         struct bsd32_v2_display_open_request display_open;
@@ -2072,7 +2161,11 @@ static int v2_dispatch(const struct k32_native *native, struct k32_user_run *run
     case BSD32_V2_SYS_PROCESS_WAIT:
         return wait_process(native->process, f, &request.wait, &reply);
     case BSD32_V2_SYS_WAIT_MANY:
-        return wait_console(native, f, &request.wait_many, &reply);
+        return wait_input(native, f, &request.wait_many, &reply);
+    case BSD32_V2_SYS_INPUT_OPEN:
+        return open_pointer(native->process, &request.input_open, &reply);
+    case BSD32_V2_SYS_INPUT_READ:
+        return read_pointer(native, f, &request.input_read, &reply);
 #endif
     case BSD32_V2_SYS_PROCESS_EXIT:
         if (request.exit.reserved) return K_EINVAL;
@@ -2105,7 +2198,7 @@ int k32_native_call(const struct k32_native *native, struct k32_user_run *run, s
         if (result == K32_VM_CORRUPT) return 0;
         frame->eax = (uint32_t)-v2_error(result);
 #ifdef K32_PROCESSES
-        if (!result && (native->process->wait_reply || native->process->console_wait_reply)) return 2;
+        if (!result && (native->process->wait_reply || native->process->input_wait_reply)) return 2;
 #endif
         return run->reason == K32_USER_EXITED ? 2 : 1;
     }

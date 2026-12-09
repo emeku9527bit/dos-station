@@ -164,7 +164,7 @@ static int run_application(uint32_t entry, uint32_t stack, uint32_t spin_start, 
     k32_enter_user(entry, stack);
 #ifdef K32_PROCESSES
     while (current.native.process &&
-           (current.native.process->wait_reply || current.native.process->console_wait_reply)) {
+           (current.native.process->wait_reply || current.native.process->input_wait_reply)) {
         int result;
         if (current.native.process->wait_reply) {
             struct run_state suspended = current;
@@ -173,7 +173,7 @@ static int run_application(uint32_t entry, uint32_t stack, uint32_t spin_start, 
             current = suspended;
             result = k32_native_complete_wait(&current.native);
         } else {
-            result = k32_native_complete_console_wait(&current.native);
+            result = k32_native_complete_input_wait(&current.native);
         }
         current.final.core.eax = (uint32_t)result;
         k32_user_return_flags(&current.final.core, false);

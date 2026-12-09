@@ -1502,6 +1502,7 @@
       "DISPLAY_INDEX": 0,
       "DISPLAY_GENERATION": 1,
       "DISPLAY_FORMAT_XRGB8888": 1,
+      "DISPLAY_RESTORE_CONSOLE": 1,
       "DISPLAY_MAX_PRESENT_BYTES": 4096
     },
     "records": {
@@ -1545,6 +1546,27 @@
       "display_open": ["display_open_request", "open_reply", 0],
       "display_info": ["display_info_request", "display_info_reply", 0],
       "display_present": ["display_present_request", null, 4096]
+    }
+  },
+  "pointer": {
+    "constants": {
+      "INPUT_POINTER": 2,
+      "INPUT_LEFT_BUTTON": 1,
+      "INPUT_MAX_EVENTS": 16
+    },
+    "records": {
+      "input_open_request": [["device_class", "u32", 8], ["flags", "u32", 12]],
+      "input_read_request": [
+        ["handle", "u64", 8], ["records", "u64", 16], ["capacity", "u64", 24],
+        ["stride", "u32", 32], ["record_version", "u32", 36], ["deadline", "u64", 40]
+      ],
+      "input_read_reply": [["count", "u64", 8], ["overflow", "u32", 16], ["reserved", "u32", 20]],
+      "pointer_event": [["delta_x", "i32", 8], ["delta_y", "i32", 12],
+                        ["buttons", "u32", 16], ["reserved", "u32", 20]]
+    },
+    "calls": {
+      "input_open": ["input_open_request", "open_reply", 0],
+      "input_read": ["input_read_request", "input_read_reply", 384]
     }
   },
   "clock": {
@@ -1594,7 +1616,7 @@
       "wait_many_reply": [["index", "u32", 8], ["events", "u32", 12]]
     },
     "calls": {
-      "wait_many": ["wait_many_request", "wait_many_reply", 24]
+      "wait_many": ["wait_many_request", "wait_many_reply", 48]
     }
   },
   "code_publish": {

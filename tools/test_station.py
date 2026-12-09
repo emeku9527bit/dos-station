@@ -52,6 +52,17 @@ class Guest:
     def key(self, code):
         self.qmp('send-key', keys=[{'type': 'qcode', 'data': code}], **{'hold-time': 30})
 
+    def move_pointer(self, dx, dy):
+        self.qmp('input-send-event', events=[
+            {'type': 'rel', 'data': {'axis': axis, 'value': value}}
+            for axis, value in [('x', dx), ('y', dy)] if value
+        ])
+
+    def click(self):
+        for down in (True, False):
+            self.qmp('input-send-event',
+                     events=[{'type': 'btn', 'data': {'button': 'left', 'down': down}}])
+
     def qmp_message(self):
         stdout = self.process.stdout
         deadline = time.monotonic() + 10
@@ -195,6 +206,17 @@ def wait_pixel(guest, name, x, y, rgb):
         time.sleep(0.03)
 
 
+def move_cursor(guest, before, after):
+    x, y = before
+    target_x, target_y = after
+    while (x, y) != after:
+        dx = max(-100, min(100, target_x - x))
+        dy = max(-100, min(100, target_y - y))
+        guest.move_pointer(dx, dy)
+        x, y = x + dx, y + dy
+        wait_pixel(guest, 'desktop-cursor.ppm', x + 1, y + 4, 'ffffff')
+
+
 def check_desktop(guest):
     guest.serial.sendall(b'RUN B:\\DESKTOP.ELF\r')
     guest.wait_serial(b'DESKTOP.ELF READY\r\n')
@@ -207,6 +229,12 @@ def check_desktop(guest):
     wait_pixel(guest, 'desktop-programs.ppm', 85, 102, '242f78')
     guest.key('down')
     wait_pixel(guest, 'desktop-command-row.ppm', 85, 129, '242f78')
+    guest.key('ret')
+    guest.wait_serial(b'COMMAND.ELF READY\r\nCMD> ')
+    check_screen_text(guest, 'desktop-child-console.ppm', 'CMD>')
+    guest.serial.sendall(b'EXIT\r')
+    guest.wait_serial(b'COMMAND.ELF EXIT OK\r\n')
+    wait_pixel(guest, 'desktop-command-return.ppm', 85, 129, '242f78')
     guest.key('down')
     wait_pixel(guest, 'desktop-fileman-row.ppm', 85, 156, '242f78')
     guest.key('ret')
@@ -228,10 +256,19 @@ def check_desktop(guest):
     wait_pixel(guest, 'desktop-back-to-files.ppm', 85, 102, '242f78')
     guest.key('esc')
     wait_pixel(guest, 'desktop-back-home.ppm', 85, 156, '3946a0')
-    guest.key('esc')
+    wait_pixel(guest, 'desktop-pointer.ppm', 321, 244, 'ffffff')
+    move_cursor(guest, (320, 240), (370, 21))
+    wait_pixel(guest, 'desktop-pointer-erased.ppm', 321, 244, '3946a0')
+    guest.click()
+    wait_pixel(guest, 'desktop-pointer-run.ppm', 85, 102, '242f78')
+    move_cursor(guest, (370, 21), (548, 69))
+    guest.click()
+    wait_pixel(guest, 'desktop-pointer-back.ppm', 85, 156, '3946a0')
+    move_cursor(guest, (548, 69), (570, 21))
+    guest.click()
     assert b'RUN status=0' in guest.wait_serial(COMMAND_PROMPT)
-    assert b'DESKTOP.ELF' in guest.command('DIR', COMMAND_PROMPT)
     check_screen_text(guest, 'restored-console.ppm', 'CMD>')
+    assert b'DESKTOP.ELF' in guest.command('DIR', COMMAND_PROMPT)
 
 
 def check_command(guest):
@@ -362,6 +399,36 @@ def check_games(qemu, iso, cpu, directory):
     print(f'{cpu}: OML played Jogo da Velha through exit; PE, NE, LE, LX and unsupported MZ refused')
 
 
+def check_desktop_data_disk(qemu, iso, cpu, directory):
+    files = station_files(iso.parent / 'apps')
+    files['DESKTOP.CFG'] = b'autostart=later\n'
+    files['COLOR.PPM'] = (b'P6\n1 1\n255\n' + bytes.fromhex('e34070')) * 32
+    disk = directory / 'desktop-data.img'
+    disk.write_bytes(build_volume(files, image(journal=2))[0])
+    with boot(qemu, iso, cpu, directory, disk) as guest:
+        check_startup(guest)
+        guest.serial.sendall(b'RUN B:\\DESKTOP.ELF\r')
+        guest.wait_serial(b'Enter\r\n')
+        wait_pixel(guest, 'desktop-autostart.ppm', 85, 123, '242f78')
+        guest.key('3')
+        wait_pixel(guest, 'desktop-autostart-never.ppm', 85, 273, '242f78')
+        guest.key('ret')
+        guest.wait_serial(b'DESKTOP.ELF READY\r\n')
+        move_cursor(guest, (320, 240), (365, 205))
+        guest.click()
+        wait_pixel(guest, 'desktop-pictures.ppm', 85, 102, '242f78')
+        guest.key('ret')
+        wait_pixel(guest, 'desktop-video.ppm', 400, 200, 'e34070')
+        guest.key('q')
+        wait_pixel(guest, 'desktop-video-return.ppm', 85, 102, '242f78')
+        guest.key('esc')
+        wait_pixel(guest, 'desktop-video-back.ppm', 85, 156, '3946a0')
+        guest.key('esc')
+        assert b'RUN status=0' in guest.wait_serial(COMMAND_PROMPT)
+        assert b'autostart=never' in guest.command('TYPE DESKTOP.CFG', COMMAND_PROMPT)
+    print(f'{cpu}: Desktop restored after Video and saved the first-launch choice on FAT16')
+
+
 def check_startup_data_disk(qemu, iso, cpu, directory):
     disk = directory / 'startup-data.img'
     disk.write_bytes(build_volume({'MEDIA.TXT': b'External B:\n'}, image(journal=2))[0])
@@ -384,8 +451,9 @@ def main():
                 check_desktop(guest)
                 check_command(guest)
             print(f'{cpu}: COMMAND.ELF boot to the display and COM1, history through PS/2 and COM1')
-            print(f'{cpu}: graphical Desktop navigation, text preview and foreground process return')
+            print(f'{cpu}: Desktop navigation by PS/2 mouse and keyboard, text preview and foreground process return')
             print(f'{cpu}: COMMAND.ELF built-ins, quoted paths, WRITE replacement, child runs and exit')
+            check_desktop_data_disk(args.qemu, args.iso, cpu, Path(work))
             check_startup_data_disk(args.qemu, args.iso, cpu, Path(work))
             check_trust(args.qemu, args.iso, cpu, Path(work))
             check_games(args.qemu, args.iso, cpu, Path(work))

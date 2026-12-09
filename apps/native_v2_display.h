@@ -6,14 +6,14 @@
 enum { DISPLAY_TILE_PIXELS = NATIVE_V2_CONST(DISPLAY_MAX_PRESENT_BYTES) / sizeof(uint32_t) };
 
 static inline int open_display(NATIVE_V2_RECORD(open_reply) *handle,
-                               NATIVE_V2_RECORD(display_info_reply) *display)
+                               NATIVE_V2_RECORD(display_info_reply) *display, uint32_t flags)
 {
   NATIVE_V2_RECORD(display_list_reply) list;
   int result = native_v2_call(NATIVE_V2_CONST(SYS_DISPLAY_LIST), NULL, 0, &list, sizeof(list));
   if (result) return result;
   if (!list.count) return ERR(NO_DEVICE);
   const NATIVE_V2_RECORD(display_open_request) open = {
-    .header = NATIVE_V2_HEADER(display_open_request), .index = list.index, .generation = list.generation,
+    .header = NATIVE_V2_HEADER(display_open_request), .index = list.index, .generation = list.generation, .open_flags = flags,
   };
   result = native_v2_call(NATIVE_V2_CONST(SYS_DISPLAY_OPEN), &open, sizeof(open), handle, sizeof(*handle));
   if (result) return result;

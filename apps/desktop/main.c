@@ -205,45 +205,62 @@ static void scroll_files(struct desktop *ui, int delta)
   if (ui->selected >= ui->first + FILE_ROWS) ui->first = ui->selected - FILE_ROWS + 1;
 }
 
-static int next_key(uint64_t console, int *key)
+struct keyboard_input {
+  enum command_escape escape;
+  uint64_t deadline;
+  bool after_cr;
+};
+
+static int next_event(const struct desktop *ui, struct keyboard_input *input, int *key, bool *pointer)
 {
-  const NATIVE_V2_RECORD(wait_item) item = {
-    NATIVE_V2_HEADER(wait_item), console, NATIVE_V2_CONST(WAIT_READABLE), 0,
+  const NATIVE_V2_RECORD(wait_item) items[] = {
+    {NATIVE_V2_HEADER(wait_item), ui->console, NATIVE_V2_CONST(WAIT_READABLE), 0},
+    {NATIVE_V2_HEADER(wait_item), ui->pointer, NATIVE_V2_CONST(WAIT_READABLE), 0},
   };
-  uint64_t deadline = UINT64_MAX;
-  enum command_escape escape = COMMAND_TEXT;
+  *pointer = false;
   for (;;) {
     NATIVE_V2_RECORD(wait_many_reply) ready;
-    int result = bsd32_v2_wait_many(&item, 1, deadline, &ready);
-    if (result == ERR(TIMEOUT) && escape != COMMAND_TEXT) { *key = '\033'; return 0; }
+    int result = bsd32_v2_wait_many(items, ui->pointer ? 2 : 1, input->deadline, &ready);
+    if (result == ERR(TIMEOUT) && input->escape != COMMAND_TEXT) {
+      input->escape = COMMAND_TEXT;
+      input->deadline = UINT64_MAX;
+      *key = '\033';
+      return 0;
+    }
     if (result) return result;
+    if (ready.index == 1) { *pointer = true; return 0; }
     unsigned char byte;
     NATIVE_V2_RECORD(read_reply) io;
-    result = read_bytes(console, &byte, 1, &io);
+    result = read_bytes(ui->console, &byte, 1, &io);
     if (result) return result;
     if (io.error == NATIVE_V2_CONST(ERROR_AGAIN)) continue;
     if (io.error) return -(int32_t)io.error;
     if (io.transferred != 1 || io.io_flags) return ERR(IO);
-    *key = command_input_key(&escape, byte);
+    bool ignore_lf = input->after_cr && byte == '\n';
+    input->after_cr = byte == '\r';
+    if (ignore_lf) continue;
+    *key = command_input_key(&input->escape, byte);
+    if (input->escape == COMMAND_TEXT) input->deadline = UINT64_MAX;
     if (*key) return 0;
-    if (escape == COMMAND_TEXT) deadline = UINT64_MAX;
-    else if (byte == '\033') {
+    if (byte == '\033') {
       const NATIVE_V2_RECORD(clock_get_request) clock = {
         NATIVE_V2_HEADER(clock_get_request), NATIVE_V2_CONST(CLOCK_MONOTONIC), 0
       };
       NATIVE_V2_RECORD(clock_get_reply) time;
       result = native_v2_call(NATIVE_V2_CONST(SYS_CLOCK_GET), &clock, sizeof(clock), &time, sizeof(time));
       if (result) return result;
-      deadline = (uint64_t)time.seconds * UINT64_C(1000000000) + time.nanoseconds + UINT64_C(60000000);
+      input->deadline = (uint64_t)time.seconds * UINT64_C(1000000000) +
+                        time.nanoseconds + UINT64_C(60000000);
     }
   }
 }
 
-static int configure(struct desktop *ui)
+static int configure(struct desktop *ui, struct keyboard_input *input)
 {
   int result = load_choice(&ui->choice);
   if (result || ui->choice != LATER) return result;
   ui->panel = AUTOSTART_PROMPT;
+  result = repaint(ui, screen_area);
   const char confirm[] = "Enter\n";
   for (int i = 0; !result && i < CHOICE_COUNT; ++i) {
     result = write_bytes(ui->console, choices[i], text_length(choices[i]));
@@ -253,7 +270,8 @@ static int configure(struct desktop *ui)
   while (!result) {
     result = repaint(ui, dialog_damage);
     int key;
-    if (!result) result = next_key(ui->console, &key);
+    bool pointer;
+    if (!result) result = next_event(ui, input, &key, &pointer);
     if (result || key == '\033') break;
     if (key == '\r' || key == '\n') { result = save_choice(ui->choice); break; }
     if (key >= '1' && key <= '3') ui->choice = key - '1';
@@ -289,12 +307,88 @@ static bool route_key(struct desktop *ui, int key)
   return false;
 }
 
+static bool click(struct desktop *ui)
+{
+  int x = ui->pointer_x, y = ui->pointer_y;
+  if (ui->panel == MESSAGE) {
+    if (contains(notice_button, x, y)) back(ui);
+  } else if (ui->panel == HOME) {
+    const enum shortcut actions[] = {BROWSE, PROGRAMS, EXIT};
+    for (unsigned i = 0; i < sizeof(actions) / sizeof(*actions); ++i)
+      if (contains(toolbar[i], x, y)) {
+        ui->focus = actions[i];
+        return open_shortcut(ui);
+      }
+    for (unsigned i = 0; i < SHORTCUT_COUNT; ++i)
+      if (contains(shortcut_rect(i), x, y)) {
+        ui->focus = (enum shortcut)i;
+        return open_shortcut(ui);
+      }
+  } else if (contains(close_button, x, y)) {
+    back(ui);
+  } else if (ui->panel == FILES) {
+    for (unsigned row = 0; row < FILE_ROWS && ui->first + row < ui->count; ++row)
+      if (contains(row_rect(row), x, y)) {
+        ui->selected = ui->first + row;
+        open_selected(ui);
+        return false;
+      }
+    if (contains((struct rect){84, 398, 20, 28}, x, y)) scroll_files(ui, -FILE_ROWS);
+    if (contains((struct rect){104, 398, 22, 28}, x, y)) scroll_files(ui, FILE_ROWS);
+  }
+  return false;
+}
+
+static int pointer_event(struct desktop *ui, bool *exiting)
+{
+  NATIVE_V2_RECORD(pointer_event) event;
+  const NATIVE_V2_RECORD(input_read_request) request = {
+    .header = NATIVE_V2_HEADER(input_read_request), .handle = ui->pointer,
+    .records = (uintptr_t)&event, .capacity = 1, .stride = sizeof(event),
+    .record_version = NATIVE_V2_CONST(WIRE_VERSION),
+  };
+  NATIVE_V2_RECORD(input_read_reply) reply;
+  int result = native_v2_call(NATIVE_V2_CONST(SYS_INPUT_READ), &request, sizeof(request), &reply, sizeof(reply));
+  if (result == ERR(AGAIN)) return 0;
+  if (result) return result;
+  if (reply.count != 1) return ERR(IO);
+  const struct rect before = cursor_rect(ui);
+  ui->pointer_x = max(0, min(WIDTH - 1, before.x + event.delta_x));
+  ui->pointer_y = max(0, min(HEIGHT - 1, before.y + event.delta_y));
+  bool pressed = (event.buttons & NATIVE_V2_CONST(INPUT_LEFT_BUTTON)) != 0;
+  bool activate = pressed && !ui->pointer_down && !reply.overflow;
+  ui->pointer_down = pressed;
+  if (activate) {
+    *exiting = click(ui);
+    return *exiting ? 0 : repaint(ui, screen_area);
+  }
+  if (ui->pointer_x == before.x && ui->pointer_y == before.y) return 0;
+  result = repaint(ui, before);
+  return result ? result : repaint(ui, cursor_rect(ui));
+}
+
+static int open_pointer(struct desktop *ui)
+{
+  const NATIVE_V2_RECORD(input_open_request) request = {
+    NATIVE_V2_HEADER(input_open_request), NATIVE_V2_CONST(INPUT_POINTER), 0,
+  };
+  NATIVE_V2_RECORD(open_reply) reply;
+  int result = native_v2_call(NATIVE_V2_CONST(SYS_INPUT_OPEN), &request, sizeof(request), &reply, sizeof(reply));
+  if (result == ERR(NO_DEVICE) || result == ERR(NOT_SUPPORTED) || result == ERR(NO_SYSCALL)) return 0;
+  if (!result) {
+    ui->pointer = reply.handle;
+    ui->pointer_x = WIDTH / 2;
+    ui->pointer_y = HEIGHT / 2;
+  }
+  return result;
+}
+
 int main(void)
 {
   static struct desktop ui;
   NATIVE_V2_RECORD(open_reply) display, console;
   NATIVE_V2_RECORD(display_info_reply) info;
-  int result = open_display(&display, &info);
+  int result = open_display(&display, &info, NATIVE_V2_CONST(DISPLAY_RESTORE_CONSOLE));
   if (result) return result;
   if (info.width != WIDTH || info.height != HEIGHT)
     return close_handle(display.handle, ERR(NOT_SUPPORTED));
@@ -302,17 +396,25 @@ int main(void)
   if (result) return close_handle(display.handle, result);
   ui.display = display.handle;
   ui.console = console.handle;
-  result = repaint(&ui, screen_area);
-  if (!result) result = configure(&ui);
+  struct keyboard_input input = {.deadline = UINT64_MAX};
+  result = configure(&ui, &input);
+  if (!result) result = open_pointer(&ui);
   if (!result) result = repaint(&ui, screen_area);
   const char ready[] = "DESKTOP.ELF READY\n";
   if (!result) result = write_bytes(ui.console, ready, sizeof(ready) - 1);
-  while (!result) {
+  bool exiting = false;
+  while (!result && !exiting) {
     int key;
-    result = next_key(ui.console, &key);
-    if (result || route_key(&ui, key)) break;
-    result = repaint(&ui, screen_area);
+    bool pointer;
+    result = next_event(&ui, &input, &key, &pointer);
+    if (result) break;
+    if (pointer) result = pointer_event(&ui, &exiting);
+    else {
+      exiting = route_key(&ui, key);
+      if (!exiting) result = repaint(&ui, screen_area);
+    }
   }
+  if (ui.pointer) result = close_handle(ui.pointer, result);
   result = close_handle(ui.console, result);
   return close_handle(ui.display, result);
 }

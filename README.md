@@ -1,7 +1,7 @@
 # DOS Station
 
 DOS Station builds a BIOS CD for Kernel32. The interactive profile runs on a
-486 or newer x86 CPU and uses a VBE display with PS/2 keyboard input. It also
+486 or newer x86 CPU and uses a VBE display with PS/2 keyboard and mouse input. It also
 provides the console through COM1. On a 386, the BIOS loader selects a
 diagnostic Kernel32 profile.
 
@@ -41,11 +41,12 @@ the graphical Desktop or `RUN B:\FILEMAN.ELF` to list files with Fileman.
 
 ## DESKTOP.ELF
 
-Run `RUN B:\DESKTOP.ELF` at `CMD>`. The desktop takes its layout cues from
-[Costa GUI](https://github.com/jacobpalm/costa), with a toolbar, application
-icons, and a graphical file picker. Use the arrow keys or Tab to select a
-shortcut, Enter to open it, and Esc to go back or exit. In a file list, Left
-and Right move by one page.
+Run `RUN B:\DESKTOP.ELF` at `CMD>`. The toolbar, application icons and
+graphical file picker take their layout cues from Costa. [Costa GUI](https://github.com/jacobpalm/costa)
+
+Click an icon or a file with a PS/2 mouse, or select it with the arrow keys
+or Tab and press Enter. Esc goes back or returns to `CMD>`. In a file list,
+Left and Right move by one page. The keyboard controls also work through COM1.
 
 Files shows the FAT16 root of B:. Run program, Text viewer and Pictures
 filter that list. Open an ELF to start it in the foreground under ElfTrust,

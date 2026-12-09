@@ -79,3 +79,5 @@ number,name,args,status
 0x0A04,display_open,display;flags,PROPOSED
 0x0A05,display_info,handle;output,PROPOSED
 0x0A08,display_present,handle;spec,PROPOSED
+0x0A09,input_open,class;flags,PROPOSED
+0x0A0A,input_read,stream;events;deadline,PROPOSED

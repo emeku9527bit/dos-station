@@ -15,10 +15,10 @@ struct k32_v2_open_object {
     uint8_t console_access, file_access, references;
     bool directory;
 #ifdef K32_PROCESSES
-    bool child_handle;
+    bool child_handle, pointer;
 #endif
 #ifdef K32_VBE
-    bool display;
+    bool display, restore_console;
 #endif
     union {
         struct k_fat_ref file;
@@ -64,8 +64,9 @@ struct k32_v2_process {
     const struct k32_v2_process *parent;
     uint8_t depth;
     uint32_t wait_reply;
-    uint32_t console_wait_reply;
-    uint64_t console_deadline;
+    uint32_t input_wait_reply;
+    uint64_t input_deadline;
+    uint8_t input_sources[2];
 #endif
 };
 #endif
@@ -97,7 +98,7 @@ int k32_native_call(const struct k32_native *native, struct k32_user_run *run,
                     struct k32_frame *frame);
 #ifdef K32_PROCESSES
 int k32_native_complete_wait(const struct k32_native *native);
-int k32_native_complete_console_wait(const struct k32_native *native);
+int k32_native_complete_input_wait(const struct k32_native *native);
 #endif
 const struct k32_vm *k32_hal_elf_vm(void);
 #endif

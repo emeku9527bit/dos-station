@@ -147,7 +147,7 @@ static int play(struct movie *movie, uint64_t console)
 
   NATIVE_V2_RECORD(open_reply) display;
   NATIVE_V2_RECORD(display_info_reply) info;
-  result = open_display(&display, &info);
+  result = open_display(&display, &info, 0);
   if (result) return result;
   result = render(display.handle, (struct area){0, 0, info.width, info.height}, NULL);
   struct area area = fit(&info, &frame);

@@ -414,6 +414,9 @@ void k32_child_run(struct k32_child *child)
     const struct k_hal loader = elf_loader();
     child->process.loader = &loader;
     switch_child(child);
+#if defined(K32_VBE) && defined(K32_SHELL)
+    if (child->process.parent->presented_graphics) k32_console_show_text();
+#endif
 #ifdef K32_DOS16
     if (child->dos_file.size) {
         const struct k32_com_request request = {
