@@ -72,3 +72,7 @@ of the boot components. `make audit` extracts the ISO and volume, checks the
 BIOS entry and validates every shipped executable and shared library as
 little-endian ELF32 for EM_386. The source license and Picolibc notices ship
 on the ISO.
+
+The [release acceptance report](docs/ACCEPTANCE.md) records the ISO digest
+and the checks on both QEMU CPUs. The [network lab](network/README.md)
+documents the separate OpenBSD driver and firewall tests.

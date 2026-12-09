@@ -108,6 +108,7 @@ def boot(qemu, iso, cpu, directory, disk=None):
 
 def check_desktop(guest):
     console = guest.wait_serial(PROMPT)
+    assert not guest.qmp('human-monitor-command', **{'command-line': 'info network'}).strip()
     assert b'Autostart B:\\DESKTOP.ELF' in console, console
     assert b'EXIT status=0' in console, console
     frame = guest.directory / 'desktop.ppm'

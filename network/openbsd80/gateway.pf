@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Three point-to-point QEMU links. Addresses belong to the closed test lab.
+set block-policy drop
+set skip on lo
+block log all
+
+# Only the selected inbound destination can reach the decoy.
+pass in quick on em0 inet proto tcp from 192.0.2.2 to 192.0.2.1 port 2323 flags S/SA rdr-to 203.0.113.2
+pass out quick on vio1 inet proto tcp from 192.0.2.2 to 203.0.113.2 port 2323 received-on em0 flags S/SA
+# The protected segment can initiate this connection. PF admits its replies by state.
+pass in quick on vio0 inet proto tcp from 198.51.100.2 to 192.0.2.2 port 8080 flags S/SA
+pass out quick on em0 inet proto tcp from 198.51.100.2 to 192.0.2.2 port 8080 received-on vio0 flags S/SA

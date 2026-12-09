@@ -1,0 +1,1 @@
+203.0.113.2:2323 stream tcp4 nowait.16 nobody /bin/sh sh /tmp/dos-station-honeypot

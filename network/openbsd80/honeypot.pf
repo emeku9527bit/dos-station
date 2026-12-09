@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: BSD-2-Clause
+set block-policy drop
+set skip on lo
+block log all
+pass in quick on vio0 inet proto tcp from 192.0.2.2 to 203.0.113.2 port 2323 flags S/SA
