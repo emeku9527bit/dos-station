@@ -8,7 +8,7 @@ DOS Station was reviewed at `6c8fecc61a7e03f0d628aeaa1e379e79f72847dc`.
 | Identify the source snapshot and verify the selected Picolibc files and shipped notices | SRC-003, SRC-007, SRC-008 | Verified |
 | Produce the same CD in two clean builds with the same tools | TEST-002, TEST-005 | Verified |
 | Require the El Torito entry to reference the audited `BOOT.IMG` | BOOT-007, TEST-002 | Verified |
-| Boot the diagnostic profile on an emulated or physical 386 | BOOT-005, TEST-003 | Open |
+| Boot the diagnostic profile on a 386 | BOOT-005, TEST-003 | Verified in Bochs |
 
 ## Source and licenses
 
@@ -68,3 +68,58 @@ checks for the correct extent, the boot entry, the path and inconsistent data.
 QEMU 11.1.3 with SeaBIOS booted the CD on `486` and `qemu32`. It verified the
 Desktop exit status and framebuffer, the serial shell and explicit SHA-256
 approval, including refusal after a shipped executable changed.
+
+Two clean builds of `613d4778b7eac909c5839c0446540b4b444521ae` produced the
+same ISO, BIOS image, FAT16 application volume and kernel ELFs. The ISO is
+1,865,728 bytes with SHA-256
+`b7aab89c71a95f7076a497c87d867e624ee910737fea6e57c8c6d3d48c0f9eca`.
+The catalog and `/BOOT.IMG` both start at ISO LBA 34. A second byte check
+compared that extent with the original BIOS image in CRuby 4.0.9 with YJIT
+enabled and disabled. Both runs compared 1,474,560 bytes and returned
+`17ea1678e236ae8383cf931fb8d0f029b28c7e4e60490b6cb129389e5bcb15f5`
+in 0.005079 s and 0.000943 s respectively.
+
+## 386 diagnostic boot
+
+Bochs 3.1 booted from `dos-station.iso` using its `i386` CPU model and legacy
+BIOS. The guest accepted the E820 layout and reached the diagnostic profile's
+protected-mode entry. Its final output was
+`K32 PASS tasks=0 events=2 dropped=0 original=-12`.
+
+Use the following `bochsrc` with the paths adjusted to your local installation.
+The run used `bochs -q -f bochsrc -benchmark 45 > console.log 2>&1`. Verify
+`initialized CPU model i386` and `Using boot sequence cdrom` in `bochs.log`.
+Check `console.log` for `K32 BIOS E820 layout accepted`,
+`K32 ENTRY protected-mode BSS/data/stack OK` and the final `K32 PASS` line.
+The emulator returned 1 at the benchmark limit after the guest passed.
+
+```ini
+config_interface: textconfig
+display_library: nogui
+cpu: model=i386, ips=10000000, reset_on_triple_fault=0
+megs: 64
+romimage: file="/path/to/bochs/BIOS-bochs-legacy"
+vgaromimage: file="/path/to/bochs/VGABIOS-lgpl-latest.bin"
+boot: cdrom
+ata0-master: type=cdrom, path="/path/to/dos-station.iso", status=inserted
+com1: enabled=1, mode=file, dev=serial.log
+port_e9_hack: enabled=1
+log: bochs.log
+panic: action=fatal
+vga: extension=vbe
+```
+
+The tested legacy BIOS SHA-256 was
+`d8848f08e6c832144d906d2c2175469a818a54062d42e8c7e60895b9e9aa930c`.
+The VGA BIOS SHA-256 was
+`157ee2e631c429114e48a8051c029ee79f1dc5adae59dd18178a6c6673c7cf37`.
+The Bochs firmware was used as a host-side test dependency. Physical 386
+hardware remains untested.
+
+## CI status
+
+GitHub Actions stopped the `kernel32` job before its first step because of
+account payments or the spending limit. The equivalent `make test` checks
+ran locally with the cross-toolchain recorded above. The Ubuntu runner is
+pending a working billing setup. The BSD-DOS `check_ci_no_v86.py` scanner
+checked 17 files in DOS Station for TEST-CI-006. [GitHub Actions run](https://github.com/emeku9527bit/dos-station/actions/runs/48369841430)
