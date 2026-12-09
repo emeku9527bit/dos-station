@@ -64,9 +64,6 @@ struct k_hal {
   void (*stop)(void);
   int (*read_char)(void);
   uint64_t vm_base, vm_size;
-  /* Optional larger window at vm_base for IOM v5. The page mapper must
-   * accept this range. Zero means that only the ordinary window exists. */
-  uint64_t iom_vm_size;
   int (*map_page)(uint64_t virtual_address, uint64_t physical_address, uint32_t flags);
   int (*unmap_page)(uint64_t virtual_address, uint64_t *physical_address);
   /* A permission change must preserve the physical page and leave the leaf
@@ -84,11 +81,6 @@ struct k_hal {
   void *(*phys_to_virt)(uint64_t address);
   int (*storage)(struct k_pmm *,const struct k_hal *,struct k_block **);
   bool native32_v2; /* Opt in only for the i386 foreground loader. */
-  bool iom_allowed;
-  bool jep_allowed; /* Experimental foreground JEP admission in elf-dos-dev. */
-  bool jem_jail;
-  int (*enter_jem)(uint64_t entry, uint64_t stack, uint16_t port);
-  bool (*jem_approve)(uint32_t resources, int status);
   /* Optional private read-only volume for the supervisor shell. */
   void (*usb_poll)(void);
   int (*usb_mount)(struct k_pmm *,const struct k_hal *);
@@ -99,7 +91,7 @@ struct k_hal {
   uint32_t (*console_dma_pages)(void);
   /* Observe input without consuming it. Called with interrupts masked. */
   bool (*console_readable)(void);
-  /* Optional foreground deadline policy for an admitted Native64 console read. */
+  /* Optional foreground deadline policy for an admitted native console read. */
   void (*console_read_activity)(size_t transferred);
   void (*select_user_space)(unsigned slot);
   void (*prepare_child)(uint64_t entry,uint64_t stack);
@@ -244,15 +236,9 @@ void k_framebuffer_blit(const struct k_framebuffer *framebuffer, uint32_t x, uin
                         size_t source_pitch);
 /* The resident owner table covers the largest admitted image and its stack. */
 #define K_ELF_LOAD_PAGES 320u
-#define K_IOM_LOAD_PAGES 32768u
-#define K_IOM_FILE_LIMIT (128u * 1024u * 1024u)
 #define K_IMAGE_STACK_PAGES 4u
 #define K_ELF_IMAGE_PAGES (K_ELF_LOAD_PAGES + K_IMAGE_STACK_PAGES)
-#ifdef __i386__
 #define K_IMAGE_MAX_PAGES K_ELF_IMAGE_PAGES
-#else
-#define K_IMAGE_MAX_PAGES (K_IOM_LOAD_PAGES + K_IMAGE_STACK_PAGES)
-#endif
 /* Image ownership bit. Page-table HAL operations receive only K_VM_* flags. */
 #define K_IMAGE_SEALED_CODE 16u
 struct k_image_page { uint64_t virtual_address, physical_address; uint32_t flags; };
@@ -265,23 +251,6 @@ struct k_image {
 };
 int k_image_load(struct k_image *image, struct k_pmm *pmm, const struct k_hal *hal,
                  const void *bytes, size_t size, struct k_services *services);
-enum {
-  K_IMAGE_DEV_ONLY = -1200, K_IMAGE_JAIL_REQUIRED = -1201,
-  K_IMAGE_NO_DMA_MMIO = -1202, K_IMAGE_IOM_RESOURCE = -1203, K_IMAGE_JEP_DEV_ONLY = -1204
-};
-int k_image_load_monolith(struct k_image *, struct k_pmm *, const struct k_hal *,
-                          const void *, size_t, struct k_services *);
-/* The first 512 bytes are already read. Tail reads fill the requested span
- * completely or return a negative error. */
-struct k_iom_file {
-  const unsigned char *first_sector;
-  size_t size;
-  void *context;
-  int (*read)(void *, uint32_t offset, void *, size_t);
-};
-int k_image_load_iom_v5(struct k_image *, struct k_pmm *, const struct k_hal *,
-                        const struct k_iom_file *, struct k_services *);
-
 /* Append zeroed data pages (read-only or writable) owned by this image.
  * The caller selects the range within its platform's admitted user window. */
 int k_image_map_zero(struct k_image *, struct k_pmm *, const struct k_hal *,

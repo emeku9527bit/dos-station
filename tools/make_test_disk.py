@@ -42,10 +42,10 @@ def prepare_replace_journal(disk, version=1):
     disk[1024:1536] = record
 
 
-def image(total=None, journal=False, spc=None):
+def image(total=None, journal=False, spc=None, fat_sectors=128, roots=512):
     if spc is None:
         spc = {2: 1, 3: 4, 4: 1, 5: 32, 6: 1, 8: 4, 9: 8, 10: 16}.get(journal, 2)
-    reserved, fats, fat_sectors, roots = (WIDE_RESERVED if (journal or 0) >= 6 else 8), 2, 128, 512
+    reserved, fats = (WIDE_RESERVED if (journal or 0) >= 6 else 8), 2
     if total is None:
         minimum = 4085 * spc + reserved + fats * fat_sectors + roots // 16
         default_total = 16384 if spc == 1 else 32768 if journal == 7 else 65536

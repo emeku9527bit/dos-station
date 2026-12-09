@@ -1,0 +1,2064 @@
+{
+  "wire_version": 1,
+  "constants": {
+    "MAJOR": 2,
+    "MINOR": 0,
+    "MAX_OPEN": 8,
+    "MAX_READ": 4096,
+    "MAX_PATH": 15,
+    "OPEN_READ": 1,
+    "OPEN_WRITE": 2,
+    "OPEN_CREATE": 4,
+    "OPEN_TRUNCATE": 8,
+    "OPEN_APPEND": 16,
+    "IO_EOF": 1,
+    "ERROR_INVALID": 1,
+    "ERROR_BAD_ADDRESS": 2,
+    "ERROR_BAD_HANDLE": 3,
+    "ERROR_NOENT": 5,
+    "ERROR_NO_MEMORY": 10,
+    "ERROR_LIMIT": 12,
+    "ERROR_RANGE": 13,
+    "ERROR_IO": 15,
+    "ERROR_READ_ONLY": 16,
+    "ERROR_NO_DEVICE": 17,
+    "ERROR_BUSY": 19,
+    "ERROR_TIMEOUT": 21,
+    "ERROR_NOT_SUPPORTED": 23,
+    "ERROR_POLICY": 34,
+    "ERROR_NO_SYSCALL": 24,
+    "ERROR_BAD_FORMAT": 25,
+    "ERROR_BAD_VERSION": 26,
+    "MAX_WRITE": 4096,
+    "SEEK_BEGIN": 0,
+    "SEEK_CURRENT": 1,
+    "SEEK_END": 2,
+    "CONSOLE_INDEX": 0,
+    "CONSOLE_GENERATION": 1,
+    "CONSOLE_WRITE": 2,
+    "ERROR_WRONG_TYPE": 4,
+    "ERROR_OVERFLOW": 14,
+    "ERROR_NOT_SEEKABLE": 31,
+    "ERROR_NO_SPACE": 11,
+    "ERROR_UNCERTAIN": 35,
+    "IO_EFFECT_UNCERTAIN": 2,
+    "CONSOLE_READ": 1,
+    "ERROR_AGAIN": 20,
+    "MAX_MEM_BLOCKS": 8,
+    "MAX_MEM_BYTES": 262144,
+    "ERROR_EXISTS": 6,
+    "FILE_TYPE_REGULAR": 1,
+    "FILE_STAT_LOCAL_TIME": 1,
+    "ERROR_STALE": 28,
+    "FILE_TIME_CREATED": 1,
+    "FILE_TIME_MODIFIED": 2,
+    "FILE_TIME_ACCESSED": 4,
+    "HANDLE_NONBLOCK": 1,
+    "HANDLE_INHERITABLE": 2,
+    "ERROR_NOT_DIR": 7,
+    "MAX_DIR_BYTES": 4096,
+    "MAX_VOLUME_BYTES": 4096,
+    "FS_FAT16": 2,
+    "VOLUME_MOUNTED": 1,
+    "VOLUME_QUARANTINED": 2,
+    "VOLUME_READ_ONLY": 1,
+    "VOLUME_DURABLE_REPLACE": 2,
+    "MAX_VOLUME_LABEL": 11,
+    "MAX_SYSTEM_VERSION_BYTES": 96,
+    "MAX_STARTUP_BYTES": 5120,
+    "MAX_LOG_BYTES": 4096,
+    "LOG_DEBUG": 0,
+    "LOG_INFO": 1,
+    "LOG_WARN": 2,
+    "LOG_ERROR": 3,
+    "MEM_KIND_SUMMARY": 1,
+    "MEM_KIND_ALLOCATION": 2,
+    "MEM_KIND_IMAGE": 3,
+    "MEM_KIND_STACK": 4,
+    "MEM_KIND_REGION": 5,
+    "MEM_PROT_READ": 1,
+    "MEM_PROT_WRITE": 2,
+    "MEM_PROT_EXEC": 4
+  },
+  "records": {
+    "vm_reserve_request": [
+      ["hint", "u64", 8],
+      ["bytes", "u64", 16],
+      ["alignment", "u64", 24],
+      ["reserve_flags", "u32", 32],
+      ["reserved", "u32", 36]
+    ],
+    "vm_reserve_reply": [
+      ["region", "u64", 8],
+      ["address", "u64", 16],
+      ["actual_size", "u64", 24]
+    ],
+    "vm_commit_request": [
+      ["region", "u64", 8],
+      ["offset", "u64", 16],
+      ["bytes", "u64", 24],
+      ["protection", "u32", 32],
+      ["reserved", "u32", 36]
+    ],
+    "vm_decommit_request": [
+      ["region", "u64", 8],
+      ["offset", "u64", 16],
+      ["bytes", "u64", 24]
+    ],
+    "vm_release_request": [
+      ["region", "u64", 8]
+    ],
+    "version_reply": [
+      [
+        "major",
+        "u32",
+        8
+      ],
+      [
+        "minor",
+        "u32",
+        12
+      ]
+    ],
+    "query_request": [
+      [
+        "id",
+        "u32",
+        8
+      ],
+      [
+        "reserved",
+        "u32",
+        12
+      ]
+    ],
+    "query_reply": [
+      [
+        "supported",
+        "u32",
+        8
+      ],
+      [
+        "record_version",
+        "u32",
+        12
+      ],
+      [
+        "request_bytes",
+        "u32",
+        16
+      ],
+      [
+        "reply_bytes",
+        "u32",
+        20
+      ],
+      [
+        "max_buffer",
+        "u64",
+        24
+      ],
+      [
+        "max_open_handles",
+        "u32",
+        32
+      ],
+      [
+        "reserved",
+        "u32",
+        36
+      ]
+    ],
+    "exit_request": [
+      [
+        "status",
+        "u32",
+        8
+      ],
+      [
+        "reserved",
+        "u32",
+        12
+      ]
+    ],
+    "open_request": [
+      [
+        "path",
+        "u64",
+        8
+      ],
+      [
+        "path_bytes",
+        "u64",
+        16
+      ],
+      [
+        "open_flags",
+        "u32",
+        24
+      ],
+      [
+        "mode",
+        "u32",
+        28
+      ]
+    ],
+    "open_reply": [
+      [
+        "handle",
+        "u64",
+        8
+      ]
+    ],
+    "close_request": [
+      [
+        "handle",
+        "u64",
+        8
+      ]
+    ],
+    "read_request": [
+      [
+        "handle",
+        "u64",
+        8
+      ],
+      [
+        "buffer",
+        "u64",
+        16
+      ],
+      [
+        "length",
+        "u64",
+        24
+      ]
+    ],
+    "read_reply": [
+      [
+        "transferred",
+        "u64",
+        8
+      ],
+      [
+        "error",
+        "i32",
+        16
+      ],
+      [
+        "io_flags",
+        "u32",
+        20
+      ]
+    ],
+    "seek_request": [
+      [
+        "handle",
+        "u64",
+        8
+      ],
+      [
+        "offset",
+        "i64",
+        16
+      ],
+      [
+        "whence",
+        "u32",
+        24
+      ],
+      [
+        "reserved",
+        "u32",
+        28
+      ]
+    ],
+    "seek_reply": [
+      [
+        "position",
+        "u64",
+        8
+      ]
+    ],
+    "read_at_request": [
+      [
+        "handle",
+        "u64",
+        8
+      ],
+      [
+        "buffer",
+        "u64",
+        16
+      ],
+      [
+        "length",
+        "u64",
+        24
+      ],
+      [
+        "offset",
+        "u64",
+        32
+      ]
+    ],
+    "console_open_request": [
+      [
+        "index",
+        "u64",
+        8
+      ],
+      [
+        "generation",
+        "u64",
+        16
+      ],
+      [
+        "open_flags",
+        "u32",
+        24
+      ],
+      [
+        "reserved",
+        "u32",
+        28
+      ]
+    ],
+    "write_request": [
+      [
+        "handle",
+        "u64",
+        8
+      ],
+      [
+        "buffer",
+        "u64",
+        16
+      ],
+      [
+        "length",
+        "u64",
+        24
+      ]
+    ],
+    "flush_request": [
+      [
+        "handle",
+        "u64",
+        8
+      ],
+      [
+        "flush_flags",
+        "u32",
+        16
+      ],
+      [
+        "reserved",
+        "u32",
+        20
+      ]
+    ],
+    "mem_alloc_request": [
+      [
+        "bytes",
+        "u64",
+        8
+      ],
+      [
+        "memory_flags",
+        "u32",
+        16
+      ],
+      [
+        "reserved",
+        "u32",
+        20
+      ]
+    ],
+    "mem_alloc_reply": [
+      [
+        "address",
+        "u64",
+        8
+      ],
+      [
+        "actual_size",
+        "u64",
+        16
+      ]
+    ],
+    "mem_free_request": [
+      [
+        "address",
+        "u64",
+        8
+      ]
+    ],
+    "write_at_request": [
+      [
+        "handle",
+        "u64",
+        8
+      ],
+      [
+        "buffer",
+        "u64",
+        16
+      ],
+      [
+        "length",
+        "u64",
+        24
+      ],
+      [
+        "offset",
+        "u64",
+        32
+      ]
+    ],
+    "resize_request": [
+      [
+        "handle",
+        "u64",
+        8
+      ],
+      [
+        "bytes",
+        "u64",
+        16
+      ]
+    ],
+    "unlink_request": [
+      [
+        "path",
+        "u64",
+        8
+      ],
+      [
+        "path_bytes",
+        "u64",
+        16
+      ]
+    ],
+    "rename_request": [
+      [
+        "source",
+        "u64",
+        8
+      ],
+      [
+        "source_bytes",
+        "u64",
+        16
+      ],
+      [
+        "target",
+        "u64",
+        24
+      ],
+      [
+        "target_bytes",
+        "u64",
+        32
+      ],
+      [
+        "rename_flags",
+        "u32",
+        40
+      ],
+      [
+        "reserved",
+        "u32",
+        44
+      ]
+    ],
+    "stat_request": [
+      [
+        "path",
+        "u64",
+        8
+      ],
+      [
+        "path_bytes",
+        "u64",
+        16
+      ]
+    ],
+    "stat_reply": [
+      [
+        "object_index",
+        "u64",
+        8
+      ],
+      [
+        "object_generation",
+        "u64",
+        16
+      ],
+      [
+        "volume_index",
+        "u64",
+        24
+      ],
+      [
+        "volume_generation",
+        "u64",
+        32
+      ],
+      [
+        "type",
+        "u32",
+        40
+      ],
+      [
+        "attributes",
+        "u32",
+        44
+      ],
+      [
+        "size",
+        "u64",
+        48
+      ],
+      [
+        "allocated",
+        "u64",
+        56
+      ],
+      [
+        "created_seconds",
+        "i64",
+        64
+      ],
+      [
+        "created_nanoseconds",
+        "u32",
+        72
+      ],
+      [
+        "created_valid",
+        "u32",
+        76
+      ],
+      [
+        "modified_seconds",
+        "i64",
+        80
+      ],
+      [
+        "modified_nanoseconds",
+        "u32",
+        88
+      ],
+      [
+        "modified_valid",
+        "u32",
+        92
+      ],
+      [
+        "accessed_seconds",
+        "i64",
+        96
+      ],
+      [
+        "accessed_nanoseconds",
+        "u32",
+        104
+      ],
+      [
+        "accessed_valid",
+        "u32",
+        108
+      ],
+      [
+        "time_resolution_ns",
+        "u64",
+        112
+      ],
+      [
+        "stat_flags",
+        "u64",
+        120
+      ]
+    ],
+    "handle_stat_request": [
+      [
+        "handle",
+        "u64",
+        8
+      ]
+    ],
+    "attrs_set_request": [
+      [
+        "handle",
+        "u64",
+        8
+      ],
+      [
+        "mask",
+        "u32",
+        16
+      ],
+      [
+        "value",
+        "u32",
+        20
+      ]
+    ],
+    "times_set_request": [
+      [
+        "handle",
+        "u64",
+        8
+      ],
+      [
+        "valid_mask",
+        "u32",
+        16
+      ],
+      [
+        "reserved",
+        "u32",
+        20
+      ],
+      [
+        "created_seconds",
+        "i64",
+        24
+      ],
+      [
+        "created_nanoseconds",
+        "u32",
+        32
+      ],
+      [
+        "created_valid",
+        "u32",
+        36
+      ],
+      [
+        "modified_seconds",
+        "i64",
+        40
+      ],
+      [
+        "modified_nanoseconds",
+        "u32",
+        48
+      ],
+      [
+        "modified_valid",
+        "u32",
+        52
+      ],
+      [
+        "accessed_seconds",
+        "i64",
+        56
+      ],
+      [
+        "accessed_nanoseconds",
+        "u32",
+        64
+      ],
+      [
+        "accessed_valid",
+        "u32",
+        68
+      ]
+    ],
+    "handle_dup_request": [
+      [
+        "handle",
+        "u64",
+        8
+      ],
+      [
+        "dup_flags",
+        "u32",
+        16
+      ],
+      [
+        "reserved",
+        "u32",
+        20
+      ]
+    ],
+    "handle_get_flags_request": [
+      [
+        "handle",
+        "u64",
+        8
+      ]
+    ],
+    "handle_flags_reply": [
+      [
+        "handle_flags",
+        "u32",
+        8
+      ],
+      [
+        "reserved",
+        "u32",
+        12
+      ]
+    ],
+    "handle_set_flags_request": [
+      [
+        "handle",
+        "u64",
+        8
+      ],
+      [
+        "mask",
+        "u32",
+        16
+      ],
+      [
+        "value",
+        "u32",
+        20
+      ]
+    ],
+    "dir_open_request": [
+      [
+        "path",
+        "u64",
+        8
+      ],
+      [
+        "path_bytes",
+        "u64",
+        16
+      ],
+      [
+        "dir_flags",
+        "u32",
+        24
+      ],
+      [
+        "reserved",
+        "u32",
+        28
+      ]
+    ],
+    "dir_next_request": [
+      [
+        "handle",
+        "u64",
+        8
+      ],
+      [
+        "records",
+        "u64",
+        16
+      ],
+      [
+        "capacity",
+        "u64",
+        24
+      ],
+      [
+        "stride",
+        "u32",
+        32
+      ],
+      [
+        "record_version",
+        "u32",
+        36
+      ]
+    ],
+    "dir_next_reply": [
+      [
+        "count",
+        "u64",
+        8
+      ],
+      [
+        "end",
+        "u32",
+        16
+      ],
+      [
+        "reserved",
+        "u32",
+        20
+      ],
+      [
+        "generation",
+        "u64",
+        24
+      ],
+      [
+        "required_stride",
+        "u64",
+        32
+      ]
+    ],
+    "dir_entry": [
+      [
+        "object_index",
+        "u64",
+        8
+      ],
+      [
+        "object_generation",
+        "u64",
+        16
+      ],
+      [
+        "type",
+        "u32",
+        24
+      ],
+      [
+        "attributes",
+        "u32",
+        28
+      ],
+      [
+        "size",
+        "u64",
+        32
+      ],
+      [
+        "name_offset",
+        "u64",
+        40
+      ],
+      [
+        "name_bytes",
+        "u64",
+        48
+      ],
+      [
+        "name",
+        "bytes16",
+        56
+      ]
+    ],
+    "cwd_get_request": [
+      [
+        "drive",
+        "u32",
+        8
+      ],
+      [
+        "reserved",
+        "u32",
+        12
+      ],
+      [
+        "path",
+        "u64",
+        16
+      ],
+      [
+        "path_capacity",
+        "u64",
+        24
+      ]
+    ],
+    "cwd_get_reply": [
+      [
+        "required",
+        "u64",
+        8
+      ]
+    ],
+    "cwd_set_request": [
+      [
+        "path",
+        "u64",
+        8
+      ],
+      [
+        "path_bytes",
+        "u64",
+        16
+      ]
+    ],
+    "drive_get_reply": [
+      [
+        "drive",
+        "u32",
+        8
+      ],
+      [
+        "reserved",
+        "u32",
+        12
+      ]
+    ],
+    "drive_set_request": [
+      [
+        "drive",
+        "u32",
+        8
+      ],
+      [
+        "reserved",
+        "u32",
+        12
+      ]
+    ],
+    "volume_list_request": [
+      [
+        "records",
+        "u64",
+        8
+      ],
+      [
+        "capacity",
+        "u64",
+        16
+      ],
+      [
+        "stride",
+        "u32",
+        24
+      ],
+      [
+        "record_version",
+        "u32",
+        28
+      ]
+    ],
+    "volume_list_reply": [
+      [
+        "count",
+        "u64",
+        8
+      ],
+      [
+        "required",
+        "u64",
+        16
+      ]
+    ],
+    "volume_entry": [
+      [
+        "volume_index",
+        "u64",
+        8
+      ],
+      [
+        "volume_generation",
+        "u64",
+        16
+      ],
+      [
+        "drive",
+        "u32",
+        24
+      ],
+      [
+        "fs_kind",
+        "u32",
+        28
+      ],
+      [
+        "generation",
+        "u64",
+        32
+      ],
+      [
+        "state",
+        "u32",
+        40
+      ],
+      [
+        "volume_flags",
+        "u32",
+        44
+      ]
+    ],
+    "volume_info_request": [
+      [
+        "volume_index",
+        "u64",
+        8
+      ],
+      [
+        "volume_generation",
+        "u64",
+        16
+      ],
+      [
+        "label",
+        "u64",
+        24
+      ],
+      [
+        "label_capacity",
+        "u64",
+        32
+      ]
+    ],
+    "volume_info_reply": [
+      [
+        "volume_index",
+        "u64",
+        8
+      ],
+      [
+        "volume_generation",
+        "u64",
+        16
+      ],
+      [
+        "block_size",
+        "u64",
+        24
+      ],
+      [
+        "total_bytes",
+        "u64",
+        32
+      ],
+      [
+        "free_bytes",
+        "u64",
+        40
+      ],
+      [
+        "max_file_size",
+        "u64",
+        48
+      ],
+      [
+        "max_name_bytes",
+        "u64",
+        56
+      ],
+      [
+        "time_resolution_ns",
+        "u64",
+        64
+      ],
+      [
+        "fs_kind",
+        "u32",
+        72
+      ],
+      [
+        "feature_bits",
+        "u32",
+        76
+      ],
+      [
+        "max_replace_bytes",
+        "u64",
+        80
+      ],
+      [
+        "label_required",
+        "u64",
+        88
+      ]
+    ],
+    "volume_flush_request": [
+      [
+        "volume_index",
+        "u64",
+        8
+      ],
+      [
+        "volume_generation",
+        "u64",
+        16
+      ]
+    ],
+    "system_version_request": [
+      [
+        "build",
+        "u64",
+        8
+      ],
+      [
+        "build_capacity",
+        "u64",
+        16
+      ],
+      [
+        "version",
+        "u64",
+        24
+      ],
+      [
+        "version_capacity",
+        "u64",
+        32
+      ]
+    ],
+    "system_version_reply": [
+      [
+        "build_required",
+        "u64",
+        8
+      ],
+      [
+        "version_required",
+        "u64",
+        16
+      ]
+    ],
+    "process_id_reply": [
+      [
+        "process_index",
+        "u64",
+        8
+      ],
+      [
+        "process_generation",
+        "u64",
+        16
+      ]
+    ],
+    "startup_get_request": [
+      [
+        "buffer",
+        "u64",
+        8
+      ],
+      [
+        "capacity",
+        "u64",
+        16
+      ]
+    ],
+    "startup_get_reply": [
+      [
+        "required",
+        "u64",
+        8
+      ]
+    ],
+    "startup_block": [
+      [
+        "abi_major",
+        "u32",
+        8
+      ],
+      [
+        "drive",
+        "u32",
+        12
+      ],
+      [
+        "process_index",
+        "u64",
+        16
+      ],
+      [
+        "process_generation",
+        "u64",
+        24
+      ],
+      [
+        "parent_index",
+        "u64",
+        32
+      ],
+      [
+        "parent_generation",
+        "u64",
+        40
+      ],
+      [
+        "argc",
+        "u64",
+        48
+      ],
+      [
+        "argv_offset",
+        "u64",
+        56
+      ],
+      [
+        "env_count",
+        "u64",
+        64
+      ],
+      [
+        "env_offset",
+        "u64",
+        72
+      ],
+      [
+        "cwd_offset",
+        "u64",
+        80
+      ],
+      [
+        "cwd_bytes",
+        "u64",
+        88
+      ],
+      [
+        "stdin_handle",
+        "u64",
+        96
+      ],
+      [
+        "stdout_handle",
+        "u64",
+        104
+      ],
+      [
+        "stderr_handle",
+        "u64",
+        112
+      ],
+      [
+        "cancellation_event",
+        "u64",
+        120
+      ]
+    ],
+    "startup_string": [
+      [
+        "offset",
+        "u64",
+        8
+      ],
+      [
+        "bytes",
+        "u64",
+        16
+      ]
+    ],
+    "log_write_request": [
+      [
+        "level",
+        "u32",
+        8
+      ],
+      [
+        "reserved",
+        "u32",
+        12
+      ],
+      [
+        "text",
+        "u64",
+        16
+      ],
+      [
+        "text_bytes",
+        "u64",
+        24
+      ]
+    ],
+    "log_write_reply": [
+      [
+        "accepted",
+        "u64",
+        8
+      ]
+    ],
+    "mem_info_request": [
+      [
+        "address",
+        "u64",
+        8
+      ]
+    ],
+    "mem_info_reply": [
+      [
+        "base",
+        "u64",
+        8
+      ],
+      [
+        "size",
+        "u64",
+        16
+      ],
+      [
+        "committed",
+        "u64",
+        24
+      ],
+      [
+        "kind",
+        "u32",
+        32
+      ],
+      [
+        "protection",
+        "u32",
+        36
+      ]
+    ]
+  },
+  "calls": {
+    "abi_version": [
+      null,
+      "version_reply",
+      0
+    ],
+    "system_version": [
+      "system_version_request",
+      "system_version_reply",
+      96
+    ],
+    "log_write": [
+      "log_write_request",
+      "log_write_reply",
+      4096
+    ],
+    "mem_info": [
+      "mem_info_request",
+      "mem_info_reply",
+      0
+    ],
+    "process_id": [
+      null,
+      "process_id_reply",
+      0
+    ],
+    "startup_get": [
+      "startup_get_request",
+      "startup_get_reply",
+      5120
+    ],
+    "abi_query": [
+      "query_request",
+      "query_reply",
+      0
+    ],
+    "process_exit": [
+      "exit_request",
+      null,
+      0
+    ],
+    "open": [
+      "open_request",
+      "open_reply",
+      15
+    ],
+    "close": [
+      "close_request",
+      null,
+      0
+    ],
+    "read": [
+      "read_request",
+      "read_reply",
+      4096
+    ],
+    "seek": [
+      "seek_request",
+      "seek_reply",
+      0
+    ],
+    "read_at": [
+      "read_at_request",
+      "read_reply",
+      4096
+    ],
+    "console_open": [
+      "console_open_request",
+      "open_reply",
+      0
+    ],
+    "write": [
+      "write_request",
+      "read_reply",
+      4096
+    ],
+    "flush": [
+      "flush_request",
+      null,
+      0
+    ],
+    "mem_alloc": [
+      "mem_alloc_request",
+      "mem_alloc_reply",
+      262144
+    ],
+    "mem_free": [
+      "mem_free_request",
+      null,
+      0
+    ],
+    "vm_reserve": ["vm_reserve_request", "vm_reserve_reply", 262144],
+    "vm_commit": ["vm_commit_request", null, 262144],
+    "vm_decommit": ["vm_decommit_request", null, 262144],
+    "vm_release": ["vm_release_request", null, 0],
+    "vm_protect": ["vm_commit_request", null, 262144],
+    "write_at": [
+      "write_at_request",
+      "read_reply",
+      4096
+    ],
+    "resize": [
+      "resize_request",
+      null,
+      0
+    ],
+    "unlink": [
+      "unlink_request",
+      null,
+      15
+    ],
+    "rename": [
+      "rename_request",
+      null,
+      15
+    ],
+    "stat": [
+      "stat_request",
+      "stat_reply",
+      15
+    ],
+    "handle_stat": [
+      "handle_stat_request",
+      "stat_reply",
+      0
+    ],
+    "attrs_set": [
+      "attrs_set_request",
+      null,
+      0
+    ],
+    "times_set": [
+      "times_set_request",
+      null,
+      0
+    ],
+    "handle_dup": [
+      "handle_dup_request",
+      "open_reply",
+      0
+    ],
+    "handle_get_flags": [
+      "handle_get_flags_request",
+      "handle_flags_reply",
+      0
+    ],
+    "handle_set_flags": [
+      "handle_set_flags_request",
+      null,
+      0
+    ],
+    "dir_open": [
+      "dir_open_request",
+      "open_reply",
+      15
+    ],
+    "dir_next": [
+      "dir_next_request",
+      "dir_next_reply",
+      4096
+    ],
+    "cwd_get": [
+      "cwd_get_request",
+      "cwd_get_reply",
+      3
+    ],
+    "cwd_set": [
+      "cwd_set_request",
+      null,
+      15
+    ],
+    "drive_get": [
+      null,
+      "drive_get_reply",
+      0
+    ],
+    "drive_set": [
+      "drive_set_request",
+      null,
+      0
+    ],
+    "volume_list": [
+      "volume_list_request",
+      "volume_list_reply",
+      4096
+    ],
+    "volume_info": [
+      "volume_info_request",
+      "volume_info_reply",
+      11
+    ],
+    "volume_flush": [
+      "volume_flush_request",
+      null,
+      0
+    ]
+  },
+  "display": {
+    "constants": {
+      "DISPLAY_INDEX": 0,
+      "DISPLAY_GENERATION": 1,
+      "DISPLAY_FORMAT_XRGB8888": 1,
+      "DISPLAY_MAX_PRESENT_BYTES": 4096
+    },
+    "records": {
+      "display_list_reply": [
+        ["count", "u64", 8],
+        ["index", "u64", 16],
+        ["generation", "u64", 24]
+      ],
+      "display_open_request": [
+        ["index", "u64", 8],
+        ["generation", "u64", 16],
+        ["open_flags", "u32", 24],
+        ["reserved", "u32", 28]
+      ],
+      "display_info_request": [
+        ["handle", "u64", 8]
+      ],
+      "display_info_reply": [
+        ["index", "u64", 8],
+        ["generation", "u64", 16],
+        ["width", "u32", 24],
+        ["height", "u32", 28],
+        ["pitch", "u64", 32],
+        ["format", "u32", 40],
+        ["reserved", "u32", 44]
+      ],
+      "display_present_request": [
+        ["handle", "u64", 8],
+        ["buffer", "u64", 16],
+        ["length", "u64", 24],
+        ["x", "u32", 32],
+        ["y", "u32", 36],
+        ["width", "u32", 40],
+        ["height", "u32", 44],
+        ["source_pitch", "u32", 48],
+        ["reserved", "u32", 52]
+      ]
+    },
+    "calls": {
+      "display_list": [null, "display_list_reply", 0],
+      "display_open": ["display_open_request", "open_reply", 0],
+      "display_info": ["display_info_request", "display_info_reply", 0],
+      "display_present": ["display_present_request", null, 4096]
+    }
+  },
+  "clock": {
+    "constants": {
+      "CLOCK_MONOTONIC": 1
+    },
+    "records": {
+      "clock_get_request": [["clock_id", "u32", 8], ["reserved", "u32", 12]],
+      "clock_get_reply": [["seconds", "i64", 8], ["nanoseconds", "u32", 16], ["reserved", "u32", 20]]
+    },
+    "calls": {
+      "clock_get": ["clock_get_request", "clock_get_reply", 0]
+    }
+  },
+  "process": {
+    "constants": {
+      "EXIT_NORMAL": 1,
+      "EXIT_FAULT": 3,
+      "EXIT_TIMEOUT": 4,
+      "FORMAT_ELF": 1
+    },
+    "records": {
+      "spawn_request": [
+        ["image","u64",8],["format","u32",16],["abi_profile","u32",20],
+        ["argv","u64",24],["argc","u64",32],["env","u64",40],["envc","u64",48],
+        ["cwd","u64",56],["cwd_bytes","u64",64],["inherit","u64",72],["inherit_count","u64",80],
+        ["flags","u32",88],["mode","u32",92],["memory_max","u64",96],["runtime_ns","u64",104],["handles_max","u64",112]
+      ],
+      "spawn_reply": [["handle","u64",8],["process_index","u64",16],["process_generation","u64",24]],
+      "spawn_string": [["address","u64",8],["bytes","u64",16]],
+      "join_request": [["handle","u64",8],["deadline","u64",16]],
+      "process_wait_reply": [["kind","u32",8],["status","i32",12],["detail","u64",16]]
+    },
+    "calls": {
+      "process_spawn": ["spawn_request","spawn_reply",4096],
+      "process_wait": ["join_request","process_wait_reply",0]
+    }
+  },
+  "console_wait": {
+    "constants": {
+      "WAIT_READABLE": 1
+    },
+    "records": {
+      "wait_item": [["handle", "u64", 8], ["events", "u32", 16], ["reserved", "u32", 20]],
+      "wait_many_request": [["items", "u64", 8], ["deadline", "u64", 16], ["count", "u32", 24], ["reserved", "u32", 28]],
+      "wait_many_reply": [["index", "u32", 8], ["events", "u32", 12]]
+    },
+    "calls": {
+      "wait_many": ["wait_many_request", "wait_many_reply", 24]
+    }
+  },
+  "code_publish": {
+    "constants": {},
+    "records": {},
+    "calls": {
+      "jit_publish": ["vm_decommit_request", null, 262144]
+    }
+  },
+  "native64": {
+    "services": [
+      "abi_version", "abi_query", "process_exit", "open", "close", "read",
+      "mem_alloc", "mem_free", "console_open", "write", "seek", "flush", "read_at",
+      "startup_get", "stat", "handle_stat", "write_at", "resize", "unlink", "rename",
+      "attrs_set", "times_set", "handle_dup", "handle_get_flags", "handle_set_flags",
+      "range_lock", "range_unlock", "file_publish",
+      "mem_info", "vm_reserve", "vm_commit", "vm_decommit", "vm_release", "vm_protect",
+      "vm_map", "vm_unmap", "shared_create", "jit_publish",
+      "process_id", "thread_id", "thread_exit", "thread_tls_set", "thread_tls_get", "process_list", "process_open",
+      "process_info", "process_terminate", "thread_create", "thread_yield", "thread_info", "thread_join", "process_cancel", "process_spawn", "process_wait",
+      "dir_open", "dir_next", "clock_get", "display_list", "display_open", "display_info", "display_present",
+      "event_create", "event_set", "event_reset", "wait_many"
+    ],
+    "constants": {
+      "MAX_PUBLISH": 16384,
+      "ERROR_CANCELLED": 22,
+      "THREAD_RUNNING": 1,
+      "THREAD_RUNNABLE": 2,
+      "THREAD_EXITED": 3,
+      "THREAD_WAITING": 4,
+      "PROCESS_EXITED": 3,
+      "PROCESS_RUNNING": 1,
+      "MAX_MEM_BLOCKS": 8,
+      "MAX_MEM_BYTES": 262144,
+      "MEM_GUEST_RAM": 1,
+      "MEM_GUEST_RAM_BYTES": 8388608,
+      "MEM_KIND_REGION": 5,
+      "ERROR_POLICY": 34,
+      "VM_MAP_PRIVATE_READ": 1,
+      "VM_MAP_PRIVATE_WRITE": 2,
+      "VM_MAP_SHARED_READ": 3,
+      "VM_MAP_SHARED_WRITE": 4,
+      "ERROR_OVERFLOW": 14,
+      "CONSOLE_INDEX": 0,
+      "CONSOLE_GENERATION": 1,
+      "CONSOLE_READ": 1,
+      "CONSOLE_WRITE": 2,
+      "ERROR_AGAIN": 20,
+      "ERROR_WRONG_TYPE": 4,
+      "ERROR_CROSS_VOLUME": 30,
+      "ERROR_DEADLOCK": 32,
+      "RANGE_LOCK_SHARED": 1,
+      "RANGE_LOCK_EXCLUSIVE": 2,
+      "MAX_RANGE_LOCKS": 32,
+      "SEEK_BEGIN": 0,
+      "SEEK_CURRENT": 1,
+      "SEEK_END": 2,
+      "ERROR_NOT_SEEKABLE": 31,
+      "STARTUP_EXT_BYTES": 1024,
+      "STARTUP_EXT_VERSION": 2,
+      "STARTUP_MAX_ARGS": 16,
+      "STARTUP_MAX_BYTES": 288,
+      "ERROR_NO_SPACE": 11,
+      "ERROR_UNCERTAIN": 35,
+      "IO_EFFECT_UNCERTAIN": 2,
+      "ERROR_STALE": 28,
+      "EVENT_MANUAL_RESET": 1,
+      "WAIT_SIGNALED": 2,
+      "MAX_WAIT_ITEMS": 8
+    },
+    "records": {
+      "event_create_request": [["event_flags", "u32", 8], ["initial", "u32", 12]],
+      "wait_ready_reply": [["index", "u32", 8], ["events", "u32", 12], ["ready_mask", "u64", 16]],
+      "vm_reserve_request": [
+        ["hint", "u64", 8],
+        ["bytes", "u64", 16],
+        ["alignment", "u64", 24],
+        ["reserve_flags", "u32", 32],
+        ["reserved", "u32", 36]
+      ],
+      "vm_reserve_reply": [
+        ["region", "u64", 8],
+        ["address", "u64", 16],
+        ["actual_size", "u64", 24]
+      ],
+      "vm_commit_request": [
+        ["region", "u64", 8],
+        ["offset", "u64", 16],
+        ["bytes", "u64", 24],
+        ["protection", "u32", 32],
+        ["reserved", "u32", 36]
+      ],
+      "vm_decommit_request": [
+        ["region", "u64", 8],
+        ["offset", "u64", 16],
+        ["bytes", "u64", 24]
+      ],
+      "vm_release_request": [
+        ["region", "u64", 8]
+      ],
+      "file_publish_request": [
+        ["path", "u64", 8],
+        ["path_bytes", "u64", 16],
+        ["buffer", "u64", 24],
+        ["length", "u64", 32]
+      ],
+      "shared_create_request": [
+        ["bytes", "u64", 8],
+        ["shared_flags", "u32", 16],
+        ["reserved", "u32", 20]
+      ],
+      "vm_map_request": [
+        ["region", "u64", 8],
+        ["region_offset", "u64", 16],
+        ["source", "u64", 24],
+        ["source_offset", "u64", 32],
+        ["bytes", "u64", 40],
+        ["mode", "u32", 48],
+        ["reserved", "u32", 52]
+      ],
+      "vm_unmap_request": [
+        ["mapping", "u64", 8]
+      ],
+      "range_lock_request": [
+        ["handle", "u64", 8],
+        ["start", "u64", 16],
+        ["length", "u64", 24],
+        ["kind", "u32", 32],
+        ["reserved", "u32", 36],
+        ["deadline", "u64", 40]
+      ],
+      "range_unlock_request": [
+        ["handle", "u64", 8],
+        ["start", "u64", 16],
+        ["length", "u64", 24]
+      ],
+      "spawn_env": [["name","u64",8],["name_bytes","u64",16],["value","u64",24],["value_bytes","u64",32]],
+      "spawn_inherit": [["parent","u64",8],["child_slot","u32",16],["flags","u32",20]],
+      "process_cancel_request": [["handle","u64",8],["reason","u32",16],["reserved","u32",20]],
+      "process_terminate_request": [
+        ["handle", "u64", 8], ["status", "i32", 16], ["reserved", "u32", 20]
+      ],
+      "process_info_reply": [
+        ["process_index", "u64", 8], ["process_generation", "u64", 16],
+        ["parent_index", "u64", 24], ["parent_generation", "u64", 32],
+        ["abi_profile", "u32", 40], ["state", "u32", 44],
+        ["cpu_ns", "u64", 48], ["memory_bytes", "u64", 56], ["threads", "u64", 64],
+        ["exit_kind", "u32", 72], ["exit_status", "i32", 76], ["exit_detail", "u64", 80]
+      ],
+      "process_list_request": [
+        ["records", "u64", 8], ["capacity", "u64", 16],
+        ["stride", "u32", 24], ["record_version", "u32", 28]
+      ],
+      "process_list_reply": [
+        ["count", "u64", 8], ["required", "u64", 16]
+      ],
+      "tls_region": [
+        ["base", "u64", 8],
+        ["bytes", "u64", 16]
+      ],
+      "join_reply": [["result","u64",8],["exit_kind","u32",16],["reserved","u32",20]],
+      "thread_info_reply": [
+        ["thread_index","u64",8], ["thread_generation","u64",16], ["process_index","u64",24],
+        ["process_generation","u64",32], ["state","u32",40], ["flags","u32",44], ["cpu_ns","u64",48]
+      ],
+      "startup_extended_request": [
+        ["output","u64",8],["capacity","u64",16],["block_version","u32",24],["reserved","u32",28]
+      ],
+      "thread_create_request": [
+        ["entry","u64",8], ["argument","u64",16], ["stack_base","u64",24], ["stack_bytes","u64",32],
+        ["tls_base","u64",40], ["tls_bytes","u64",48], ["flags","u32",56], ["reserved","u32",60]
+      ],
+      "thread_create_reply": [["handle","u64",8], ["thread_index","u64",16], ["thread_generation","u64",24]],
+      "thread_exit_request": [["result", "u64", 8]],
+      "thread_id_reply": [
+        ["thread_index", "u64", 8],
+        ["thread_generation", "u64", 16]
+      ],
+      "mem_alloc_request": [
+        [
+          "bytes",
+          "u64",
+          8
+        ],
+        [
+          "memory_flags",
+          "u32",
+          16
+        ],
+        [
+          "reserved",
+          "u32",
+          20
+        ]
+      ],
+      "mem_alloc_reply": [
+        [
+          "address",
+          "u64",
+          8
+        ],
+        [
+          "actual_size",
+          "u64",
+          16
+        ]
+      ],
+      "mem_free_request": [
+        [
+          "address",
+          "u64",
+          8
+        ]
+      ],
+      "console_open_request": [
+        [
+          "index",
+          "u64",
+          8
+        ],
+        [
+          "generation",
+          "u64",
+          16
+        ],
+        [
+          "open_flags",
+          "u32",
+          24
+        ],
+        [
+          "reserved",
+          "u32",
+          28
+        ]
+      ],
+      "write_request": [
+        [
+          "handle",
+          "u64",
+          8
+        ],
+        [
+          "buffer",
+          "u64",
+          16
+        ],
+        [
+          "length",
+          "u64",
+          24
+        ]
+      ],
+      "seek_request": [
+        [
+          "handle",
+          "u64",
+          8
+        ],
+        [
+          "offset",
+          "i64",
+          16
+        ],
+        [
+          "whence",
+          "u32",
+          24
+        ],
+        [
+          "reserved",
+          "u32",
+          28
+        ]
+      ],
+      "seek_reply": [
+        [
+          "position",
+          "u64",
+          8
+        ]
+      ],
+      "flush_request": [
+        [
+          "handle",
+          "u64",
+          8
+        ],
+        [
+          "flush_flags",
+          "u32",
+          16
+        ],
+        [
+          "reserved",
+          "u32",
+          20
+        ]
+      ],
+      "read_at_request": [
+        [
+          "handle",
+          "u64",
+          8
+        ],
+        [
+          "buffer",
+          "u64",
+          16
+        ],
+        [
+          "length",
+          "u64",
+          24
+        ],
+        [
+          "offset",
+          "u64",
+          32
+        ]
+      ],
+      "startup_get_request": [
+        [
+          "output",
+          "u64",
+          8
+        ],
+        [
+          "capacity",
+          "u64",
+          16
+        ]
+      ],
+      "startup_get_reply": [
+        [
+          "required",
+          "u64",
+          8
+        ]
+      ],
+      "startup_block": [
+        [
+          "argc",
+          "u32",
+          8
+        ],
+        [
+          "argv_offset",
+          "u32",
+          12
+        ],
+        [
+          "envc",
+          "u32",
+          16
+        ],
+        [
+          "env_offset",
+          "u32",
+          20
+        ],
+        [
+          "cwd_offset",
+          "u32",
+          24
+        ],
+        [
+          "drive",
+          "u32",
+          28
+        ],
+        [
+          "abi_profile",
+          "u32",
+          32
+        ],
+        [
+          "handles_offset",
+          "u32",
+          36
+        ],
+        [
+          "process_index",
+          "u64",
+          40
+        ],
+        [
+          "process_generation",
+          "u64",
+          48
+        ],
+        [
+          "parent_index",
+          "u64",
+          56
+        ],
+        [
+          "parent_generation",
+          "u64",
+          64
+        ],
+        [
+          "cancel_event",
+          "u64",
+          72
+        ]
+      ]
+    },
+    "calls": {
+      "file_publish": ["file_publish_request", null, 16384],
+      "process_cancel": ["process_cancel_request",null,0],
+      "process_terminate": ["process_terminate_request", null, 0],
+      "process_info": ["close_request", "process_info_reply", 0],
+      "process_open": ["process_id_reply", "open_reply", 0],
+      "process_list": ["process_list_request", "process_list_reply", 4096],
+      "thread_tls_get": [null, "tls_region", 0],
+      "thread_tls_set": ["tls_region", null, 0],
+      "thread_create": ["thread_create_request","thread_create_reply",0],
+      "thread_info": ["close_request","thread_info_reply",0],
+      "thread_join": ["join_request","join_reply",0],
+      "thread_yield": [null,null,0],
+      "thread_exit": ["thread_exit_request", null, 0],
+      "thread_id": [null, "thread_id_reply", 0],
+      "shared_create": ["shared_create_request", "open_reply", 262144],
+      "vm_map": ["vm_map_request", "open_reply", 262144],
+      "vm_unmap": ["vm_unmap_request", null, 0],
+      "mem_alloc": [
+        "mem_alloc_request",
+        "mem_alloc_reply",
+        262144
+      ],
+      "mem_free": [
+        "mem_free_request",
+        null,
+        0
+      ],
+      "console_open": [
+        "console_open_request",
+        "open_reply",
+        0
+      ],
+      "write": [
+        "write_request",
+        "read_reply",
+        4096
+      ],
+      "seek": [
+        "seek_request",
+        "seek_reply",
+        0
+      ],
+      "flush": [
+        "flush_request",
+        null,
+        0
+      ],
+      "read_at": [
+        "read_at_request",
+        "read_reply",
+        4096
+      ],
+      "startup_get": [
+        "startup_get_request",
+        "startup_get_reply",
+        288
+      ],
+      "range_lock": ["range_lock_request", null, 0],
+      "range_unlock": ["range_unlock_request", null, 0],
+      "event_create": ["event_create_request", "open_reply", 0],
+      "event_set": ["close_request", null, 0],
+      "event_reset": ["close_request", null, 0],
+      "wait_many": ["wait_many_request", "wait_many_reply", 192]
+    }
+  }
+}

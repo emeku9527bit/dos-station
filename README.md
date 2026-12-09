@@ -1,0 +1,39 @@
+# DOS Station
+
+DOS Station builds a BIOS CD for Kernel32. The desktop profile runs on a 486
+or newer x86 CPU and uses VBE graphics. On a 386, the BIOS loader selects a
+diagnostic Kernel32 profile. The full shell and applications use COM1.
+
+## Build and boot
+
+Use GNU Make, GNU i386 ELF binutils and GCC, Python 3, xorriso and mtools.
+The build detects `i686-elf-gcc`. On an x86 Linux host it can use GNU GCC
+with multilib and `CROSS=`. For another toolchain set `CROSS` to its prefix.
+The tests require `qemu-system-i386` with SeaBIOS.
+
+```sh
+make -j4 iso
+make audit
+make test
+qemu-system-i386 -machine pc -cpu 486 -m 64 -boot order=d \
+  -cdrom build/dos-station.iso -serial stdio -nic none
+```
+
+When the graphical Desktop has drawn, the serial shell shows `B:\>`.
+`HELP` lists the commands. `DIR` lists the applications and their libraries.
+The built-in B: volume keeps changes in RAM. An AHCI disk with a compatible
+journaled FAT16 B: volume provides persistent storage.
+
+## Source and media
+
+The initial import is `06efcc9`. Its root was missing the build entry point
+and several Kernel32 dependencies. Those inputs come from the local BSD-DOS
+snapshot `9d8550cd58e4ff4c314d097e4115f14db131d0a7`, which matched 102 of
+103 imported blobs. This adds a Native32 build of the Desktop source from
+that snapshot. The requested preview commit `ead39eca` was unavailable.
+
+The BIOS image embeds the FAT16 application volume and includes a manifest
+of the boot components. `make audit` extracts the ISO and volume, checks the
+BIOS entry and validates every shipped executable and shared library as
+little-endian ELF32 for EM_386. The source license and Picolibc notices ship
+on the ISO.

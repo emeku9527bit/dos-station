@@ -2,12 +2,9 @@
 #include <bsd/elf_launch.h>
 #include <string.h>
 #include "image_internal.h"
-#ifdef BSD_RUNTIME_SO
-#include "plan.h"
-#endif
 
 enum {
-  ET_EXEC = 2, ET_DYN = 3, EM_386 = 3, EM_X86_64 = 62,
+  ET_EXEC = 2, ET_DYN = 3, EM_386 = 3,
   PT_LOAD = 1, PT_DYNAMIC = 2, PT_GNU_STACK = 0x6474e551,
   DT_NULL = 0, DT_NEEDED = 1, DT_PLTRELSZ = 2, DT_PLTGOT = 3,
   DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8, DT_RELAENT = 9,
@@ -25,15 +22,9 @@ enum {
 struct elf_encoding {
   unsigned word, symbol_size, relocation_size, relocation_tag;
 };
-#if !defined(BSD_RUNTIME_SO) || defined(BSD_SO_NATIVE32)
 static const struct elf_encoding elf32 = {4, 16, 8, DT_REL};
-#endif
-#ifndef K32_DISK
-static const struct elf_encoding elf64 = {8, 24, 24, DT_RELA};
-#endif
 
-/* Normalized ELF32 headers or numeric output of elf/native64-bridge.rs.
- * The complete file stays in immutable staging through preparation. */
+/* The complete ELF32 file stays in immutable staging through preparation. */
 struct elf_program_header {
   uint32_t kind, flags;
   uint64_t offset, address, file_size, memory_size, alignment;
@@ -43,13 +34,6 @@ struct elf_headers {
   uint32_t kind, count, dynamic_count, syscall_abi;
   struct elf_program_header programs[MAX_PROGRAM_HEADERS];
 };
-#ifndef K32_DISK
-_Static_assert(sizeof(struct elf_program_header) == 48 &&
-               offsetof(struct elf_headers, syscall_abi) == 20 &&
-               offsetof(struct elf_headers, programs) == 24 &&
-               sizeof(struct elf_headers) == 792, "Native64 ELF bridge layout");
-extern bool bsd_elf64_inspect(const unsigned char *, size_t, bool root, struct elf_headers *);
-#endif
 _Static_assert(K_ELF_STAGING_LIMIT >= K_ELF_FILE_LIMIT && K_ELF_STAGING_LIMIT % K_PAGE_SIZE == 0,
                "ELF staging limit in whole pages");
 
@@ -70,9 +54,6 @@ struct native_object {
   bool active;
   const unsigned char *strings, *symbols, *plt_relocs, *data_relocs;
   size_t string_size, symbol_count, plt_count, data_count;
-#ifdef BSD_RUNTIME_SO
-  uint64_t strings_at, symbols_at;
-#endif
   uint64_t got;
   uint64_t targets[MAX_IMPORT_RELOCS];
 };
@@ -92,7 +73,6 @@ struct dynamic_fields {
   uint8_t syscall_abi;
 };
 
-#if !defined(BSD_RUNTIME_SO) || defined(BSD_SO_NATIVE32)
 static bool inspect32(const struct k_elf_file *file, bool allow_v2, struct elf_headers *out) {
   const unsigned char *b = file->data;
   if (!b || file->size < ELF32_HEADER_SIZE || memcmp(b, "\177ELF\1\1\1\265", 8) ||
@@ -136,22 +116,12 @@ static bool inspect32(const struct k_elf_file *file, bool allow_v2, struct elf_h
   }
   return !out->dynamic_count || !k_elf32_sections(b, file->size, false);
 }
-#endif
 
 static bool inspect_object(const struct k_elf_file *file, const struct elf_encoding *encoding,
                            bool root, bool allow_v2, struct elf_headers *out) {
-#ifndef K32_DISK
-  if (encoding == &elf64) return bsd_elf64_inspect(file->data, file->size, root, out);
-#else
   (void)encoding;
   (void)root;
-#endif
-#if defined(BSD_RUNTIME_SO) && !defined(BSD_SO_NATIVE32)
-  (void)allow_v2;
-  return false;
-#else
   return inspect32(file, allow_v2, out);
-#endif
 }
 
 static uint64_t elf_word(const unsigned char *p, unsigned word) {
@@ -333,10 +303,6 @@ static int read_symbols(struct native_object *object, const uint64_t *tags, bool
   object->symbols = file_bytes(object, tags[DT_SYMTAB], chains * stride, ELF_R, ELF_W);
   if (!object->symbols) return K_EINVAL;
   object->symbol_count = chains;
-#ifdef BSD_RUNTIME_SO
-  object->strings_at = tags[DT_STRTAB];
-  object->symbols_at = tags[DT_SYMTAB];
-#endif
   static const unsigned char null_symbol[24];
   if (memcmp(object->symbols, null_symbol, stride)) return K_EINVAL;
 
@@ -493,30 +459,6 @@ static int lookup(const struct native_object *object, const char *name, uint8_t 
   return K_ENOENT;
 }
 
-#ifdef BSD_RUNTIME_SO
-#ifdef BSD_SO_NATIVE32
-static const struct elf_encoding *const runtime_encoding = &elf32;
-#else
-static const struct elf_encoding *const runtime_encoding = &elf64;
-#endif
-
-bool bsd_so_name_valid(const char *name) {
-  return soname(name);
-}
-
-int bsd_so_find(const struct SO_API(so) *module, const char *name, enum SO_API(so_kind) kind,
-                uintptr_t *address, size_t *bytes) {
-  const struct native_object object = {
-    .encoding = runtime_encoding, .bias = module->base, .strings = module->strings, .symbols = module->symbols,
-    .string_size = module->string_bytes, .symbol_count = module->symbol_count
-  };
-  uint64_t target;
-  uint8_t type = kind == SO_KIND(FUNCTION) ? ELF_GLOBAL_FUNC : ELF_GLOBAL_OBJECT;
-  int error = lookup(&object, name, type, 0, &target, bytes);
-  if (!error) *address = (uintptr_t)target;
-  return error;
-}
-#endif
 
 static int stage_library(struct native_graph *graph, const char *name) {
   if (graph->object_count == K_ELF_MAX_LIBRARIES + graph->first_library ||
@@ -626,16 +568,6 @@ static int bind_graph(struct native_graph *graph) {
   return K_OK;
 }
 
-#ifdef BSD_RUNTIME_SO
-struct relocation_destination { uintptr_t base; };
-
-static unsigned char *patch_address(const struct relocation_destination *dest, uint64_t slot, unsigned word) {
-  /* All slots were validated as aligned and contained in a writable segment
-   * before the SDK committed those pages. */
-  (void)word;
-  return (unsigned char *)(uintptr_t)(dest->base + slot);
-}
-#else
 struct relocation_destination {
   const struct k_hal *hal;
   const struct k_image *image;
@@ -652,7 +584,6 @@ static unsigned char *patch_address(const struct relocation_destination *dest, u
   }
   return NULL;
 }
-#endif
 
 static int patch_pointer(const struct relocation_destination *dest, uint64_t slot,
                          uint64_t value, unsigned word) {
@@ -689,7 +620,6 @@ static int patch_relocations(const struct relocation_destination *dest,
   return K_OK;
 }
 
-#ifndef BSD_RUNTIME_SO
 int k_image_load_from_disk(struct k_image *image, struct k_pmm *pmm, const struct k_hal *hal,
                            const struct k_elf_file *app, struct k_services *services,
                            const struct k_elf_source *source, struct k_elf_link_error *diagnostic) {
@@ -697,18 +627,13 @@ int k_image_load_from_disk(struct k_image *image, struct k_pmm *pmm, const struc
       !hal->phys_to_virt || !hal->map_page || !hal->unmap_page) return K_EINVAL;
   memset(diagnostic, 0, sizeof(*diagnostic));
   services->span_count = 0;
-  const bool i386 = hal->elf_machine == EM_386;
-  const struct elf_encoding *encoding = i386 ? &elf32 : NULL;
-#ifndef K32_DISK
-  if (hal->elf_machine == EM_X86_64) encoding = &elf64;
-#endif
-  if (!encoding)
-    return k_image_load(image, pmm, hal, app->data, app->size, services);
+  if (hal->elf_machine != EM_386) return K_EINVAL;
+  const struct elf_encoding *encoding = &elf32;
   if (app->size > K_ELF_FILE_LIMIT) return K_EINVAL;
 
   struct elf_headers headers;
   if (!inspect_object(app, encoding, true, hal->native32_v2, &headers)) return K_EINVAL;
-  if (i386 && headers.kind == ET_DYN) return K_ENOSYS;
+  if (headers.kind == ET_DYN) return K_ENOSYS;
   if (headers.kind != ET_EXEC) return K_EINVAL;
   if (!headers.dynamic_count)
     return k_image_load_static(image, pmm, hal, app->data, app->size, services,
@@ -718,9 +643,8 @@ int k_image_load_from_disk(struct k_image *image, struct k_pmm *pmm, const struc
       hal->vm_base % K_PAGE_SIZE || hal->vm_size % K_PAGE_SIZE) return K_EINVAL;
 
   uint64_t top = hal->vm_base + hal->vm_size;
-  if (i386 && top > UINT32_MAX) return K_EINVAL;
+  if (top > UINT32_MAX) return K_EINVAL;
   int error;
-#ifdef K32_DISK
   const size_t work_pages = (sizeof(struct native_graph) + K_PAGE_SIZE - 1) / K_PAGE_SIZE;
   uint64_t work;
   error = k_pages_alloc(pmm, work_pages, &work);
@@ -730,10 +654,6 @@ int k_image_load_from_disk(struct k_image *image, struct k_pmm *pmm, const struc
     int cleanup = k_pages_free(pmm, work, work_pages);
     return cleanup ? cleanup : K_EFAULT;
   }
-#else
-  struct native_graph workspace;
-  struct native_graph *graph = &workspace;
-#endif
   memset(graph, 0, sizeof(*graph));
   graph->objects[0].file = *app;
   graph->objects[0].encoding = encoding;
@@ -741,7 +661,7 @@ int k_image_load_from_disk(struct k_image *image, struct k_pmm *pmm, const struc
   graph->syscall_abi = (uint8_t)headers.syscall_abi;
   graph->staging_left = K_ELF_STAGING_LIMIT - ((app->size + K_PAGE_SIZE - 1) & ~(size_t)(K_PAGE_SIZE - 1));
   graph->window = (struct load_window){
-    .start = hal->vm_base, .end = top - (i386 ? 5 : 4) * K_PAGE_SIZE,
+    .start = hal->vm_base, .end = top - 5 * K_PAGE_SIZE,
     .next = hal->vm_base, .pages_left = K_ELF_LOAD_PAGES,
     .spans_left = sizeof(services->spans) / sizeof(services->spans[0]) - 1
   };
@@ -764,108 +684,8 @@ int k_image_load_from_disk(struct k_image *image, struct k_pmm *pmm, const struc
   }
   if (!error) error = k_image_map_stack(image, pmm, hal, services, headers.entry, top);
   while (graph->object_count > 1) source->release(source->context, &graph->objects[--graph->object_count].file);
-#ifdef K32_DISK
   int cleanup = k_pages_free(pmm, work, work_pages);
   if (cleanup) error = cleanup;
-#endif
   if (!error) image->syscall_abi = (uint8_t)headers.syscall_abi;
   return error ? k_image_abort(image, pmm, hal, services, error) : K_OK;
 }
-#else
-#define SO_ERR(name) (-(int32_t)SO_V2(ERROR_##name))
-#define SO_RW (SO_V2(MEM_PROT_READ) | SO_V2(MEM_PROT_WRITE))
-_Static_assert(K_ELF_MAX_LIBRARIES <= SO_V2(MAX_MEM_BLOCKS), "one staging block per library");
-
-static int map_graph(const struct native_graph *graph, SO_RECORD(vm_reserve_reply) *region) {
-  int error = SO_SYSCALL(vm_reserve)(0, graph->window.next, 0, region);
-  if (error) return error;
-  const struct relocation_destination dest = {.base = (uintptr_t)region->address};
-  for (size_t i = 0; i < graph->object_count; ++i) {
-    const struct native_object *object = &graph->objects[i];
-    for (size_t j = 0; j < object->segment_count; ++j) {
-      const struct image_segment *segment = &object->segments[j];
-      error = SO_SYSCALL(vm_commit)(region->region, segment->address, segment->rounded, SO_RW);
-      if (error) return error;
-      memcpy((void *)(uintptr_t)(dest.base + segment->address), object->file.data + segment->offset,
-             (size_t)segment->filesz);
-    }
-  }
-  for (size_t i = 0; i < graph->object_count; ++i) {
-    if (patch_relocations(&dest, &graph->objects[i])) return SO_ERR(BAD_FORMAT);
-  }
-  for (size_t i = 0; i < graph->object_count; ++i) {
-    const struct native_object *object = &graph->objects[i];
-    for (size_t j = 0; j < object->segment_count; ++j) {
-      const struct image_segment *segment = &object->segments[j];
-      if (segment->flags & ELF_X) {
-        error = SO_SYSCALL(jit_publish)(region->region, segment->address, segment->rounded);
-      } else if (!(segment->flags & ELF_W)) {
-        error = SO_SYSCALL(vm_protect)(region->region, segment->address, segment->rounded,
-                                   SO_V2(MEM_PROT_READ));
-      }
-      if (error) return error;
-    }
-  }
-  return 0;
-}
-
-static int load_group(struct native_graph *graph, const char *name, const struct k_elf_source *source,
-                      SO_RECORD(vm_reserve_reply) *region, struct SO_API(so) *module) {
-  struct k_elf_link_error diagnostic = {0};
-  struct native_object *root = &graph->objects[0];
-  root->encoding = runtime_encoding;
-  graph->syscall_abi = ELF_DOS_ABI_V2;
-  graph->staging_left = SO_V2(MAX_MEM_BYTES);
-  graph->window = (struct load_window){
-    .end = SO_V2(MAX_MEM_BYTES), .pages_left = SO_V2(MAX_MEM_BYTES) / K_PAGE_SIZE,
-    .spans_left = SO_V2(MAX_MEM_BYTES) / K_PAGE_SIZE
-  };
-  graph->source = source;
-  graph->diagnostic = &diagnostic;
-  int format = stage_library(graph, name);
-  if (!format) format = load_dependencies(graph, root, 0);
-  if (!format) format = bind_graph(graph);
-  int error;
-  switch (format) {
-    case K_OK: error = map_graph(graph, region); break;
-    case K_ENOSYS: error = SO_ERR(NOT_SUPPORTED); break;
-    case K_ENOENT: error = SO_ERR(NOENT); break;
-    case K_ENOMEM: case K_ERANGE: error = SO_ERR(LIMIT); break;
-    default: error = SO_ERR(BAD_FORMAT); break;
-  }
-  if (!error) {
-    const uintptr_t base = (uintptr_t)(region->address + root->bias);
-    *module = (struct SO_API(so)){
-      .region = region->region, .base = base,
-      .strings = (const unsigned char *)(base + (uintptr_t)root->strings_at),
-      .symbols = (const unsigned char *)(base + (uintptr_t)root->symbols_at), .string_bytes = root->string_size,
-      .symbol_count = root->symbol_count
-    };
-  }
-  while (graph->object_count) source->release(source->context, &graph->objects[--graph->object_count].file);
-  return error;
-}
-
-int bsd_so_load(const char *name, const struct k_elf_source *source, struct SO_API(so) *module) {
-  SO_RECORD(vm_reserve_reply) work, region = {0};
-  int error = SO_SYSCALL(vm_reserve)(0, sizeof(struct native_graph), 0, &work);
-  if (error) return error;
-  error = SO_SYSCALL(vm_commit)(work.region, 0, work.actual_size, SO_RW);
-  struct SO_API(so) loaded;
-  if (!error) {
-    /* VM commit allocates zeroed pages. The graph can exceed the user stack. */
-    error = load_group((struct native_graph *)(uintptr_t)work.address, name, source, &region, &loaded);
-  }
-  int cleanup = SO_SYSCALL(vm_release)(work.region);
-  if (cleanup) error = cleanup;
-  if (error) {
-    if (region.region) {
-      cleanup = SO_SYSCALL(vm_release)(region.region);
-      if (cleanup) return cleanup;
-    }
-    return error;
-  }
-  *module = loaded;
-  return 0;
-}
-#endif

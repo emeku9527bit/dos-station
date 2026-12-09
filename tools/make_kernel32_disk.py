@@ -2,30 +2,44 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Build a new reproducible application disk. All timestamps and slack are zero."""
 import argparse
+import re
 import struct
 from pathlib import Path
 from make_test_disk import image, prepare_replace_journal, write_sparse
 
 
-def build_volume(files):
-    disk = image()
+def build_volume(files, disk=None):
+    if disk is None:
+        disk = image()
+    bps, spc, reserved, copies, entries, _, _, spf = struct.unpack_from('<HBHBHHBH', disk, 11)
+    cluster_bytes = bps * spc
+    root_offset = (reserved + copies * spf) * bps
+    data_offset = root_offset + entries * 32
+    if len(files) > entries:
+        raise ValueError('FAT16 root directory is full')
     starts = {}
     cluster = 2
     for i, (name, data) in enumerate(files.items()):
-        root = 264*512 + i*32
+        if not re.fullmatch(r'[A-Z0-9_$~-]{1,8}\.[A-Z0-9_$~-]{1,3}', name):
+            raise ValueError(f'Invalid FAT16 filename: {name}')
+        root = root_offset + i * 32
         stem, ext = name.split('.')
         disk[root:root+11] = stem.encode().ljust(8) + ext.encode().ljust(3)
         disk[root+11] = 0x20
+        count = (len(data) + cluster_bytes - 1) // cluster_bytes
+        start = data_offset + (cluster - 2) * cluster_bytes
+        if start + count * cluster_bytes > len(disk):
+            raise ValueError(f'FAT16 volume is full at {name}')
         struct.pack_into('<HI', disk, root+26, cluster if data else 0, len(data))
-        starts[name] = 296 + (cluster - 2) * 2 if data else None
-        for offset in range(0, len(data), 1024):
-            piece = data[offset:offset+1024]
-            start = 296*512 + (cluster-2)*1024
-            disk[start:start+len(piece)] = piece
-            link = cluster+1 if offset+1024 < len(data) else 0xffff
-            for sector in (8, 136):
-                struct.pack_into('<H', disk, sector*512+cluster*2, link)
-            cluster += 1
+        starts[name] = start // bps if data else None
+        disk[start:start+len(data)] = data
+        for copy in range(copies):
+            fat = (reserved + copy * spf) * bps
+            for index in range(count):
+                current = cluster + index
+                link = current + 1 if index + 1 < count else 0xffff
+                struct.pack_into('<H', disk, fat + current * 2, link)
+        cluster += count
     return disk, starts
 
 

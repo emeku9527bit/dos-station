@@ -407,6 +407,15 @@ _Noreturn void k32_shell(struct k_pmm *pmm, const struct k_hal *hal)
     field(hal," storage_pages=",before-baseline);
     field(hal," baseline=",baseline);
     k_log(hal,"\n");
+    if (!e) {
+        static const char desktop[] = "B:\\DESKTOP.ELF";
+        const struct k32_shell_command startup = {
+            .kind = SHELL_RUN, .budget = 256, .argc = 1,
+            .argv = {(char *)desktop}, .lengths = {sizeof(desktop) - 1},
+        };
+        k_log(&console, "Autostart B:\\DESKTOP.ELF\n");
+        run(&startup, &last);
+    }
     for (;;) {
 #if K32_OHCI_TEST == 7
         flags = device_enable_ticks();
