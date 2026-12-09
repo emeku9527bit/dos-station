@@ -162,7 +162,7 @@ static int v2_error(int status)
     case V2_NOT_DIR: return BSD32_V2_ERROR_NOT_DIR;
     case V2_BAD_FORMAT: return BSD32_V2_ERROR_BAD_FORMAT;
     case V2_AGAIN: return BSD32_V2_ERROR_AGAIN;
-    case V2_POLICY: return BSD32_V2_ERROR_POLICY;
+    case V2_POLICY: case K_EACCES: return BSD32_V2_ERROR_POLICY;
     case K_ENOSPC: return BSD32_V2_ERROR_NO_SPACE;
     case K_ESTALE: return BSD32_V2_ERROR_STALE;
     case K_EUNCERTAIN: return BSD32_V2_ERROR_UNCERTAIN;

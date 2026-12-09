@@ -19,7 +19,7 @@ enum k32_shell_kind {
 #if K32_OHCI_TEST == 7
     SHELL_USBTYPE, SHELL_USBMOUNT, SHELL_USBUNMOUNT,
 #endif
-    SHELL_OPEN,
+    SHELL_OPEN, SHELL_ELFTRUST,
 };
 enum k32_shell_error { SHELL_OK, SHELL_SYNTAX, SHELL_LIMIT };
 struct k32_shell_command {

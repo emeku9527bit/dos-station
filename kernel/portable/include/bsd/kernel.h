@@ -21,6 +21,7 @@
 #define K_EBUSY (-16)
 #define K_ERANGE (-34)
 #define K_EFAULT (-14)
+#define K_EACCES (-13)
 #define K_ELOOP (-40)
 #define K_ETIMEDOUT (-110)
 #define K_VM_WRITE 1u

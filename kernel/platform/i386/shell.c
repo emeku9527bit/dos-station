@@ -130,6 +130,7 @@ static void status(const struct last_run *last)
 #endif
         if (last->setup == K_ENODEV || ahci_stats()->quarantined)
             k_log(&console,"B: unavailable; ");
+        if (last->setup == K_EACCES) k_log(&console, "Elftrust rejected the executable or a library\n");
         error("RUN preparation error=",last->setup);
         const struct k_elf_link_error *link = &last->result.link;
         if (link->importer[0]) {
@@ -229,6 +230,31 @@ static void open_associated(const struct k32_shell_command *command, struct last
     run(&handler, last);
 }
 
+static void elftrust(const struct k32_shell_command *command)
+{
+    if (!command->argc) {
+        k32_elftrust_list(&console);
+        return;
+    }
+    bool add = command->argc == 3 && !strcmp(command->argv[0], "ADD");
+    if (!add && (command->argc != 2 || strcmp(command->argv[0], "HASH"))) {
+        k_log(&console, "ELFTRUST | ELFTRUST HASH path | ELFTRUST ADD path sha256\n");
+        return;
+    }
+    uint8_t digest[K_SHA256_BYTES];
+    int result = k32_elftrust_digest(command->argv[1], digest);
+    if (!result && add)
+        result = k32_elftrust_add(command->argv[1], digest, command->argv[2]);
+    if (result) error("ELFTRUST error=", result);
+    else if (add) k_log(&console, "ELFTRUST added for this boot\n");
+    else {
+        char hex[K32_TRUST_HEX];
+        k32_elftrust_hex(digest, hex);
+        k_log(&console, hex);
+        k_log(&console, "\n");
+    }
+}
+
 #if K32_OHCI_TEST == 7
 enum { USB_MOUNT_PAGES = 1 + (sizeof(struct k_fat) + K_PAGE_SIZE - 1) / K_PAGE_SIZE };
 
@@ -282,6 +308,7 @@ static void dispatch(struct last_run *last, struct k_pmm *pmm, const struct k_ha
         k_log(&console,"HELP | DIR | STATUS\n"
              "RUN [/LEGACY] [/BUDGET:n] B:\\NAME.ELF [arguments...]\n"
              "OPEN [/BUDGET:n] [DRIVE:\\]NAME.EXT\n"
+             "ELFTRUST | ELFTRUST HASH path | ELFTRUST ADD path sha256\n"
              "Root .ELF names use 1-8 letters, digits, _, -, $ or ~.\n"
              "Default startup-v1, budget 64 IRQ0 deliveries (range 1-1024).\n"
              "Legacy takes no arguments. Quote spaces with double quotes; \"\" is empty.\n"
@@ -302,6 +329,9 @@ static void dispatch(struct last_run *last, struct k_pmm *pmm, const struct k_ha
         break;
     case SHELL_OPEN:
         open_associated(&command, last);
+        break;
+    case SHELL_ELFTRUST:
+        elftrust(&command);
         break;
 #ifdef K32_DOS16
     case SHELL_DOS: {

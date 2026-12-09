@@ -24,6 +24,19 @@ When the graphical Desktop has drawn, the serial shell shows `B:\>`.
 The built-in B: volume keeps changes in RAM. An AHCI disk with a compatible
 journaled FAT16 B: volume provides persistent storage.
 
+## ELF trust
+
+`ElfTrustmode=manual` is the default. `ELFTRUST` displays the approved
+root paths and SHA-256 digests. The bundled applications and libraries come
+with digests compiled into the kernel. The ISO's `ELFTRUST.LST` records those
+same digests for inspection.
+
+To authorize another Native32 binary for the current boot, compare
+`ELFTRUST HASH B:\\NAME.ELF` with a digest from its source, then run
+`ELFTRUST ADD B:\\NAME.ELF <sha256>`. Apply the same procedure to any
+required `.SO` files. The loader checks each snapshot before mapping it.
+Changes to the filename or bytes require a matching approval.
+
 ## Source and media
 
 The initial import is `06efcc9`. Its root was missing the build entry point
