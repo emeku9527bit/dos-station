@@ -23,7 +23,7 @@ NOTICES = {
 }
 CONFIG = {
     'ASSOC.INI': (ROOT / 'apps/command/associations.ini').read_bytes(),
-    'DESKTOP.CFG': b'autostart=start\n',
+    'DESKTOP.CFG': b'autostart=never\n',
 }
 ISO_DATE = '2026010100000000'
 TRUST_FILE = 'ELFTRUST.LST'

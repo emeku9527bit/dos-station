@@ -429,12 +429,14 @@ _Noreturn void k32_shell(struct k_pmm *pmm, const struct k_hal *hal)
     int mount_error = k32_volume_init(pmm, &app_hal, e ? NULL : disk);
 #endif
     if (!mount_error) {
-        static const char desktop[] = "B:\\DESKTOP.ELF";
+        static const char startup_path[] = "B:\\FILEMAN.ELF";
         const struct k32_shell_command startup = {
             .kind = SHELL_RUN, .budget = 256, .argc = 1,
-            .argv = {(char *)desktop}, .lengths = {sizeof(desktop) - 1},
+            .argv = {(char *)startup_path}, .lengths = {sizeof(startup_path) - 1},
         };
-        k_log(&console, "Autostart B:\\DESKTOP.ELF\n");
+        k_log(&console, "Autostart ");
+        k_log(&console, startup_path);
+        k_log(&console, "\n");
         run(&startup, &last);
     }
 #ifdef K32_RELEASE_MEDIA

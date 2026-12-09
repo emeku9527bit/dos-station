@@ -19,10 +19,11 @@ qemu-system-i386 -machine pc -cpu 486 -m 64 -boot order=d \
   -cdrom build/dos-station.iso -serial stdio -nic none
 ```
 
-When the graphical Desktop has drawn, the serial shell shows `B:\>`.
-`HELP` lists the commands. `DIR` lists the applications and their libraries.
-The built-in B: volume keeps changes in RAM. An AHCI disk with a compatible
-journaled FAT16 B: volume provides persistent storage.
+At startup, Fileman lists the built-in `B:\` directory on COM1. The serial
+shell then shows `B:\>`. Run `RUN B:\DESKTOP.ELF` to open the graphical
+Desktop. `HELP` lists the commands. The built-in B: volume keeps changes in
+RAM. An AHCI disk with a compatible journaled FAT16 B: volume provides
+persistent storage.
 
 ## ELF trust
 

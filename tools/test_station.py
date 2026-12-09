@@ -106,10 +106,17 @@ def boot(qemu, iso, cpu, directory, disk=None):
         child.close()
 
 
-def check_desktop(guest):
+def check_fileman_autostart(guest):
     console = guest.wait_serial(PROMPT)
     assert not guest.qmp('human-monitor-command', **{'command-line': 'info network'}).strip()
-    assert b'Autostart B:\\DESKTOP.ELF' in console, console
+    _, autostart, output = console.partition(b'Autostart B:\\FILEMAN.ELF')
+    listing, success, _ = output.partition(b'EXIT status=0 ')
+    assert autostart and success, console
+    assert {b'COMMAND.ELF', b'DESKTOP.ELF', b'FILEMAN.ELF'} <= set(listing.splitlines()), console
+
+
+def check_desktop(guest):
+    console = guest.command(r'RUN B:\DESKTOP.ELF')
     assert b'EXIT status=0' in console, console
     frame = guest.directory / 'desktop.ppm'
     guest.qmp('screendump', filename=str(frame))
@@ -216,8 +223,9 @@ def main():
     for cpu in CPUS:
         with TemporaryDirectory(prefix=f'dos-station-{cpu}-') as work:
             with boot(args.qemu, args.iso, cpu, Path(work)) as guest:
+                check_fileman_autostart(guest)
                 check_desktop(guest)
-            print(f'{cpu}: SeaBIOS CD boot, Desktop exit and framebuffer, serial DIR')
+            print(f'{cpu}: SeaBIOS CD boot, Fileman autostart and directory, manual Desktop framebuffer')
             check_trust(args.qemu, args.iso, cpu, Path(work))
             check_games(args.qemu, args.iso, cpu, Path(work))
 
