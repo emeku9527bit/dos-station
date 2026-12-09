@@ -18,8 +18,8 @@ K32_CONSUMER_SRC := kernel/core/src/shared_consumer.c \
 K32_RELEASE_SRC := $(K32_CONSUMER_SRC) kernel/platform/x86/ahci.c \
 	$(addprefix kernel/platform/i386/,pit.c pmm_boot.c pmm_plan.c vm32.c paging_boot.c \
 		user_boot.c user_protocol.c fpu.c native32.c ahci.c mmio.c launch.c shell.c \
-		shell_parse.c shell_serial.c vbe.c dos16.c) \
-	$(addprefix kernel/portable/src/,image.c dynamic_image.c block.c fat16.c framebuffer.c) \
+		shell_parse.c shell_serial.c vbe.c dos16.c elftrust.c) \
+	$(addprefix kernel/portable/src/,image.c dynamic_image.c block.c fat16.c framebuffer.c sha256.c) \
 	kernel/portable/native32/startup.c sdk/native32/libc/udiv64.c \
 	$(addprefix third_party/picolibc/string/,memcpy.c memcmp.c strcmp.c strcpy.c)
 K32_ENTRY_SRC := $(addprefix kernel/platform/i386/,consumer_entry.S exception_entry.S)
@@ -56,6 +56,7 @@ $(K32_FALLBACK)/%.o: %.S mk/kernel32.mk
 	$(CC) -m32 -march=i386 $(K32_E820_FLAGS) -MMD -MP -c "$<" -o "$@"
 
 $(K32_BUILD)/kernel/platform/i386/native32.o: $(SDK_BUILD)/bsd32-system-version.h
+$(K32_BUILD)/kernel/platform/i386/elftrust.o: $(SDK_BUILD)/elftrust-default.h
 
 K32_LDFLAGS := -m elf_i386 --gc-sections -z noexecstack -T kernel/core/consumer.ld -nostdlib
 

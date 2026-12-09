@@ -71,6 +71,7 @@ enum k32_shell_error k32_shell_parse(struct bsd_command_line *line, struct k32_s
             else if (equal(token, "STATUS")) kind = SHELL_STATUS;
             else if (equal(token, "RUN")) kind = SHELL_RUN;
             else if (equal(token, "OPEN")) kind = SHELL_OPEN;
+            else if (equal(token, "ELFTRUST")) kind = SHELL_ELFTRUST;
 #ifdef K32_DOS16
             else if (equal(token, "DOS")) kind = SHELL_DOS;
 #endif
@@ -96,6 +97,13 @@ enum k32_shell_error k32_shell_parse(struct bsd_command_line *line, struct k32_s
             out->argv[0] = token;
             out->lengths[0] = length;
             out->argc = 1;
+            continue;
+        }
+        if (kind == SHELL_ELFTRUST) {
+            if (out->argc == 3 || !length) return SHELL_SYNTAX;
+            if (!out->argc)
+                for (char *p = token; *p; ++p) *p = upper(*p);
+            out->argv[out->argc++] = token;
             continue;
         }
 #ifdef K32_DOS16

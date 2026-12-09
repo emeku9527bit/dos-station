@@ -3,6 +3,7 @@
 """Exercise the BIOS ISO, serial shell, and framebuffer on both QEMU CPUs."""
 import argparse
 from contextlib import contextmanager
+import hashlib
 import json
 from pathlib import Path
 import select
@@ -10,6 +11,10 @@ import socket
 import subprocess
 from tempfile import TemporaryDirectory
 import time
+
+from make_kernel32_disk import build_volume
+from make_test_disk import image
+from station_media import TRUST_FILE, station_files, trust_list
 
 CPUS = ('486', 'qemu32')
 PROMPT = b'B:\\> '
@@ -118,6 +123,33 @@ def check_desktop(guest):
     assert b'DESKTOP.ELF' in guest.command('DIR')
 
 
+def check_trust(qemu, iso, cpu, directory):
+    files = station_files(iso.parent / 'apps')
+    files['TEST.ELF'] = files['DESKTOP.ELF']
+    original = files['VIDEO.ELF']
+    files['VIDEO.ELF'] = original[:-1] + bytes([original[-1] ^ 1])
+    # Editing the on-disk description cannot amend the compiled allowlist.
+    files[TRUST_FILE] = trust_list(files)
+    disk = directory / 'trust.img'
+    disk.write_bytes(build_volume(files, image(journal=2))[0])
+    digest = hashlib.sha256(files['TEST.ELF']).hexdigest()
+    with boot(qemu, iso, cpu, directory, disk) as guest:
+        guest.wait_serial(PROMPT)
+        listing = guest.command('ELFTRUST')
+        assert b'ElfTrustmode=manual' in listing
+        assert hashlib.sha256(original).hexdigest().encode() in listing
+        assert b'B:\\TEST.ELF' not in listing
+        assert b'Elftrust rejected' in guest.command(r'RUN B:\TEST.ELF')
+        assert b'Elftrust rejected' in guest.command(r'RUN B:\VIDEO.ELF')
+        assert digest.encode() in guest.command(r'ELFTRUST HASH b:\test.elf')
+        bad_digest = '0' * 64
+        assert b'ELFTRUST error=-13' in guest.command(fr'ELFTRUST ADD B:\TEST.ELF {bad_digest}')
+        assert b'ELFTRUST added' in guest.command(fr'ELFTRUST ADD B:\TEST.ELF {digest}')
+        assert b'B:\\TEST.ELF' in guest.command('ELFTRUST')
+        assert b'EXIT status=0' in guest.command(r'RUN /BUDGET:256 B:\TEST.ELF')
+    print(f'{cpu}: manual ELF trust, explicit SHA-256 approval, changed shipped file refused')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('qemu')
@@ -128,6 +160,7 @@ def main():
             with boot(args.qemu, args.iso, cpu, Path(work)) as guest:
                 check_desktop(guest)
             print(f'{cpu}: SeaBIOS CD boot, Desktop exit and framebuffer, serial DIR')
+            check_trust(args.qemu, args.iso, cpu, Path(work))
 
 
 if __name__ == '__main__':

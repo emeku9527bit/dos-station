@@ -5,6 +5,7 @@
 #include <bsd/native32_startup.h>
 #include <bsd/storage.h>
 #include "native32.h"
+#include "elftrust.h"
 
 #define K32_FILE_LIMIT (256u * 1024u)
 enum k32_startup_mode { K32_LEGACY, K32_STARTUP_V1 };
@@ -23,6 +24,7 @@ struct k32_launch_result {
 /* One foreground caller on one CPU with IF clear and the PIT armed.
    Returns a preparation error or zero with a completed result. */
 int k32_launch(const struct k32_launch_request *,struct k32_launch_result *);
+int k32_elftrust_digest(const char *path, uint8_t digest[K_SHA256_BYTES]);
 #ifdef K32_DOS16
 int k32_stage_com(struct k_pmm *, const struct k_hal *, struct k_fat *, const char *name,
                   struct k_elf_file *);

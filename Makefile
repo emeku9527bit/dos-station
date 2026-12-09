@@ -29,14 +29,18 @@ include mk/kernel32_e820.mk
 include mk/native32.mk
 
 MEDIA_TOOL := tools/station_media.py tools/kernel32_image.py tools/make_kernel32_disk.py tools/make_test_disk.py
+MEDIA_CONFIG := apps/command/associations.ini LICENSE third_party/picolibc/NOTICE
 
 .PHONY: iso image test audit
 iso: $(ISO)
 image: $(K32_BUILD)/e820.img
 
-$(K32_BUILD)/boot-apps32.img: $(APPS) $(LIBRARIES) $(MEDIA_TOOL) \
-		apps/command/associations.ini LICENSE third_party/picolibc/NOTICE
+$(K32_BUILD)/boot-apps32.img: $(APPS) $(LIBRARIES) $(MEDIA_TOOL) $(MEDIA_CONFIG)
 	$(PYTHON) tools/station_media.py volume "$(APP_DIR)" "$@"
+
+$(SDK_BUILD)/elftrust-default.h: $(APPS) $(LIBRARIES) $(MEDIA_TOOL) $(MEDIA_CONFIG)
+	@mkdir -p "$(@D)"
+	$(PYTHON) tools/station_media.py trust-header "$(APP_DIR)" "$@"
 
 $(ISO): $(K32_BUILD)/e820.img $(K32_BUILD)/kernel.elf $(K32_FALLBACK)/kernel.elf $(MEDIA_TOOL)
 	$(PYTHON) tools/station_media.py iso "$(XORRISO)" "$(K32_BUILD)/e820.img" \

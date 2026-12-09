@@ -166,15 +166,47 @@ close:
     return error;
 }
 
-static int stage_file(void *context, const char *name, size_t limit, struct k_elf_file *file)
-{
-    return stage_snapshot(context, name, NULL, limit, file);
-}
-
 static void release_file(void *context, const struct k_elf_file *file)
 {
     const struct launch_source *source = context;
     release(source->pmm, file->allocation, pages_for(file->size));
+}
+
+static int stage_trusted(const struct launch_source *source, const char *name,
+                         const struct k_fat_ref *reference, size_t limit, struct k_elf_file *file)
+{
+    int error = stage_snapshot(source, name, reference, limit, file);
+    if (error) return error;
+    error = k32_elftrust_check(source->usb_instance ? 'C' : 'B', name, file->data, file->size);
+    if (error) {
+        release_file((void *)source, file);
+        *file = (struct k_elf_file){0};
+    }
+    return error;
+}
+
+static int stage_file(void *context, const char *name, size_t limit, struct k_elf_file *file)
+{
+    return stage_trusted(context, name, NULL, limit, file);
+}
+
+int k32_elftrust_digest(const char *path, uint8_t digest[K_SHA256_BYTES])
+{
+    char canonical[BSD_DOS_PATH_CAPACITY];
+    if (!k32_elftrust_path(path, canonical)) return K_EINVAL;
+    if (launching || k32_user_active()) return K_EBUSY;
+    struct launch_source source = {.pmm = memory, .platform = hal};
+    if (*canonical == 'B') source.fat = volume;
+#if K32_OHCI_TEST == 7
+    if (*canonical == 'C') source.fat = x86_ohci_usb_volume(&source.usb_instance, false);
+#endif
+    if (!source.fat) return K_ENODEV;
+    struct k_elf_file file = {0};
+    int error = stage_snapshot(&source, canonical + 3, NULL, K32_FILE_LIMIT, &file);
+    if (error) return error;
+    k_sha256(file.data, file.size, digest);
+    release_file(&source, &file);
+    return K_OK;
 }
 
 #ifdef K32_DOS16
@@ -182,7 +214,7 @@ int k32_stage_com(struct k_pmm *pmm, const struct k_hal *platform, struct k_fat 
                   const char *name, struct k_elf_file *file)
 {
     struct launch_source source = {.fat = fat, .pmm = pmm, .platform = platform};
-    return stage_file(&source, name, K32_DOS_COM_MAX, file);
+    return stage_snapshot(&source, name, NULL, K32_DOS_COM_MAX, file);
 }
 
 void k32_release_com(struct k_pmm *pmm, const struct k_elf_file *file)
@@ -302,7 +334,7 @@ int k32_child_load(struct k32_child *child, struct k_fat *fat, const struct k32_
     struct launch_source stage = {.fat = fat, .pmm = memory, .platform = hal, .usb_instance = instance};
     const struct k_elf_source source = {.context = &stage, .read = stage_file, .release = release_file};
     struct k_elf_file app = {0};
-    int error = stage_snapshot(&stage, NULL, &file->file, K32_FILE_LIMIT, &app);
+    int error = stage_trusted(&stage, file->name, &file->file, K32_FILE_LIMIT, &app);
     if (error) return error;
     error = k32_vm_elf_space_create(k32_hal_elf_vm(), &child->space);
     if (!error) {
