@@ -54,8 +54,23 @@ Left and Right move by one page. The keyboard controls also work through COM1.
 
 Files shows the FAT16 root of B:. Run program, Text viewer and Pictures
 filter that list. Open an ELF to start it in the foreground under ElfTrust,
-a text file to preview its first page, or a PPM image to open it in Video.
+a text file to preview its first page, or a PPM or MKV file to open it in Video.
 After a program exits, the desktop restores the previous view.
+
+## VIDEO.ELF
+
+At the `CMD>` prompt, use `OPEN CLIP.MKV` or `RUN VIDEO.ELF CLIP.MKV`.
+The Desktop also lists MKV files under Pictures. From the supervisor
+prompt `B:\>`, use `OPEN B:\CLIP.MKV`.
+Create a data disk with `python3 tools/station_media.py disk build/apps build/video.img /absolute/path/CLIP.MKV`
+and attach it as the AHCI drive in the [boot example below](#dos-mz-games).
+
+Press Q or Esc to stop playback. Video handles binary PPM images and
+sequences, and Matroska video with an 8-bit AV1 track. AV1 playback
+has a 320×240 dimension limit and a
+bounded decoder heap. Larger reference sets can exceed that heap. Smaller
+frames or more frequent keyframes reduce memory use. Playback is silent
+and omits film grain synthesis.
 
 ## ELF trust
 

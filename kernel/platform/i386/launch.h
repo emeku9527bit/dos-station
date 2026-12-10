@@ -7,7 +7,9 @@
 #include "native32.h"
 #include "elftrust.h"
 
-#define K32_FILE_LIMIT (256u * 1024u)
+/* Native32 VIDEO includes the portable AV1 decoder. Both the image page
+ * budget and the DOS COM/MZ-specific limits are enforced separately. */
+#define K32_FILE_LIMIT (512u * 1024u)
 enum k32_startup_mode { K32_LEGACY, K32_STARTUP_V1 };
 struct k32_launch_request {
     const char *path;

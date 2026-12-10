@@ -21,6 +21,7 @@ CPUS = ('486', 'qemu32')
 PROMPT = b'B:\\> '
 COMMAND_PROMPT = b'CMD> '
 JOGO = Path(__file__).resolve().parent.parent / 'tests/fixtures/jogo/JOGO.EXE'
+AV1_CLIP = JOGO.parent.parent / 'video/av1.mkv'
 JOGO_SHA256 = '16685c384118920fc94a3e278cb4bff7aff4a0393d007f14bd1e466ffc941340'
 
 
@@ -454,10 +455,28 @@ def check_desktop_data_disk(qemu, iso, cpu, directory):
     files = station_files(iso.parent / 'apps')
     files['DESKTOP.CFG'] = b'autostart=later\n'
     files['COLOR.PPM'] = (b'P6\n1 1\n255\n' + bytes.fromhex('e34070')) * 32
+    clip = AV1_CLIP.read_bytes()
+    assert clip.count(b'V_AV1') == 1
+    files['SAMPLE.MKV'] = clip
+    files['TRUNC.MKV'] = clip[:len(clip) // 2]
+    files['VP9.MKV'] = clip.replace(b'V_AV1', b'V_VP9')
     disk = directory / 'desktop-data.img'
     disk.write_bytes(build_volume(files, image(journal=2))[0])
     with boot(qemu, iso, cpu, directory, disk) as guest:
         check_startup(guest)
+        guest.serial.sendall(b'OPEN SAMPLE.MKV\r')
+        for name, rgb in [('red', 'e02021'), ('green', '20c051'), ('blue', '203fdf')]:
+            wait_pixel(guest, f'av1-{name}.ppm', 320, 240, rgb)
+        assert b'RUN status=0' in guest.wait_serial(COMMAND_PROMPT)
+        assert b'RUN status=-25' in guest.command('OPEN TRUNC.MKV', COMMAND_PROMPT)
+        unsupported = guest.command('OPEN VP9.MKV', COMMAND_PROMPT)
+        assert b'requires 8-bit AV1' in unsupported and b'RUN status=-23' in unsupported, unsupported
+
+        guest.serial.sendall(b'RUN VIDEO.ELF SAMPLE.MKV\r')
+        wait_pixel(guest, 'av1-run.ppm', 320, 240, 'e02021')
+        guest.key('q')
+        assert b'RUN status=0' in guest.wait_serial(COMMAND_PROMPT)
+
         guest.serial.sendall(b'RUN B:\\DESKTOP.ELF\r')
         guest.wait_serial(b'Enter\r\n')
         wait_pixel(guest, 'desktop-autostart.ppm', 85, 123, '242f78')
@@ -472,6 +491,12 @@ def check_desktop_data_disk(qemu, iso, cpu, directory):
         wait_pixel(guest, 'desktop-video.ppm', 400, 200, 'e34070')
         guest.key('q')
         wait_pixel(guest, 'desktop-video-return.ppm', 85, 102, '242f78')
+        guest.key('down')
+        wait_pixel(guest, 'desktop-av1-selection.ppm', 85, 129, '242f78')
+        guest.key('ret')
+        wait_pixel(guest, 'desktop-av1.ppm', 320, 240, 'e02021')
+        guest.key('esc')
+        wait_pixel(guest, 'desktop-av1-return.ppm', 85, 129, '242f78')
         guest.key('esc')
         wait_pixel(guest, 'desktop-video-back.ppm', 85, 156, '3946a0')
         guest.key('esc')
@@ -479,7 +504,8 @@ def check_desktop_data_disk(qemu, iso, cpu, directory):
         assert b'autostart=start' in guest.command('TYPE DESKTOP.CFG', COMMAND_PROMPT)
     with boot(qemu, iso, cpu, directory, disk) as guest:
         check_supervisor_desktop(guest, b'Autostart B:\\DESKTOP.ELF\r\n')
-    print(f'{cpu}: Desktop restored after Video and autostarted from the saved FAT16 choice')
+    print(f'{cpu}: AV1 playback, unsupported and truncated MKV, Q/Esc, Desktop restoration after MKV and PPM')
+    print(f'{cpu}: Desktop autostart from the saved FAT16 choice')
 
 
 def check_startup_data_disk(qemu, iso, cpu, directory):

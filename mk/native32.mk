@@ -21,7 +21,8 @@ $(SDK_BUILD)/bsd32-system-version.h: tools/gen_kernel32_version.py
 $(APP_DIR)/DESKTOP.ELF: apps/desktop/main.c apps/desktop/view.h apps/desktop/menu_font.h apps/native_v2_process.h
 $(APP_DIR)/COMMAND.ELF: apps/command/native32.c apps/native_v2_directory.h apps/native_v2_process.h
 $(APP_DIR)/FILEMAN.ELF: apps/fileman/main.c apps/native_v2_directory.h
-$(APP_DIR)/VIDEO.ELF: apps/video/main.c apps/video/ppm.h
+$(APP_DIR)/VIDEO.ELF: apps/video/main.c apps/video/ppm.h apps/video/matroska.h apps/video/decoder/platform.h \
+  $(SDK_BUILD)/dav1d.a
 $(APP_DIR)/OML.ELF: apps/oml/main.c
 $(APP_DIR)/COPYCHK.ELF: C_MAIN := 0
 $(APP_DIR)/COPYCHK.ELF: apps/native32-copy-check/main.c apps/native32_crc32.h

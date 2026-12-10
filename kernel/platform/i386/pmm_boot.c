@@ -8,6 +8,7 @@
 #include "../../core/src/shared_consumer.h"
 #ifdef K32_RELEASE_MEDIA
 #include <bsd/storage.h>
+#include "../../../third_party/tinf/tinf.h"
 static struct k_block boot_disk;
 
 struct k_block *k32_boot_disk(void)
@@ -17,9 +18,11 @@ struct k_block *k32_boot_disk(void)
 
 static int prepare_boot_disk(struct k_pmm *pmm)
 {
+    /* Match the conventional-memory window admitted by boot_apps.inc. */
+    enum { app_prefix_limit = 640 };
     const uint32_t *header = (const void *)0x6200;
     const uint32_t sectors = header[1], total = header[2];
-    if (header[0] != 0x5641334bu || !sectors || sectors > 512 || total != 4480)
+    if (header[0] != 0x5641334bu || !sectors || sectors > app_prefix_limit || total != 4480)
         return K_EINVAL;
     const size_t prefix = sectors * 512u, bytes = total * 512u;
     const size_t pages = bytes / K_PAGE_SIZE;
@@ -27,9 +30,22 @@ static int prepare_boot_disk(struct k_pmm *pmm)
     int error = k_pages_alloc(pmm, pages, &address);
     if (error) return error;
     unsigned char *data = (void *)(uintptr_t)address;
-    memcpy(data, (const void *)0x44000, prefix);
-    memset(data + prefix, 0, bytes - prefix);
-    error = k_boot_volume_init(&boot_disk, data, bytes);
+    const uint32_t *staged = (const void *)0x44000;
+    size_t copied = prefix;
+    if (staged[0] == 0x315a334bu) { /* K3Z1, raw DEFLATE */
+        const unsigned raw = staged[1], compressed = staged[2];
+        unsigned actual = raw;
+        if (!raw || raw > bytes || raw % 512 || !compressed || compressed > prefix - 12 ||
+            tinf_uncompress(data, &actual, staged + 3, compressed) != TINF_OK || actual != raw)
+            error = K_EINVAL;
+        copied = raw;
+    } else {
+        memcpy(data, staged, prefix);
+    }
+    if (!error) {
+        memset(data + copied, 0, bytes - copied);
+        error = k_boot_volume_init(&boot_disk, data, bytes);
+    }
     if (error && k_pages_free(pmm, address, pages)) return K_EFAULT;
     return error;
 }

@@ -10,7 +10,7 @@ import struct
 import subprocess
 from tempfile import TemporaryDirectory
 
-from kernel32_image import APP_DATA, APP_SECTORS, SECTOR, inspect
+from kernel32_image import APP_SECTORS, inspect, unpack_apps
 from make_kernel32_disk import FAT16_NAME, build_volume
 from make_test_disk import image, write_sparse
 
@@ -21,6 +21,8 @@ NOTICES = {
     'LICENSE.TXT': ROOT / 'LICENSE',
     'PICOLIBC.TXT': ROOT / 'third_party/picolibc/NOTICE',
     'FONT.TXT': ROOT / 'third_party/xorg-fixed/NOTICE',
+    'AV1.TXT': ROOT / 'third_party/dav1d/NOTICE',
+    'TINF.TXT': ROOT / 'third_party/tinf/NOTICE',
 }
 CONFIG = {
     'ASSOC.INI': (ROOT / 'apps/command/associations.ini').read_bytes(),
@@ -129,8 +131,8 @@ def data_disk(directory, output, extras):
 
 
 def application_volume(boot):
-    sectors = inspect(boot)['applications']['prefix_sectors']
-    return boot[APP_DATA:APP_DATA + sectors * SECTOR].ljust(APP_SECTORS * SECTOR, b'\0')
+    inspect(boot)
+    return unpack_apps(boot)[0]
 
 
 def read_application_volume(disk, temporary):

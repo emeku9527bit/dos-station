@@ -31,10 +31,11 @@ TEST_ISO := $(BUILD)/dos-station-test.iso
 include mk/kernel32.mk
 include mk/kernel32_e820.mk
 include mk/native32.mk
+include mk/video.mk
 
 MEDIA_TOOL := tools/station_media.py tools/kernel32_image.py tools/make_kernel32_disk.py tools/make_test_disk.py
 MEDIA_CONFIG := apps/command/associations.ini LICENSE third_party/picolibc/NOTICE \
-	third_party/xorg-fixed/NOTICE
+	third_party/xorg-fixed/NOTICE third_party/dav1d/NOTICE third_party/tinf/NOTICE
 MEDIA_INPUTS := $(APPS) $(LIBRARIES) $(MEDIA_TOOL) $(MEDIA_CONFIG)
 CATALOG := games/README.md $(wildcard games/images/*.png)
 

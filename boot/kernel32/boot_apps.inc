@@ -4,6 +4,8 @@
 .set APP_META, 0x6200
 .set APP_RAM, 0x44000
 .set APP_HEADER_LBA, 352
+/* End at 0x94000 at most. Check the actual BIOS memory range before reading. */
+.set APP_PREFIX_LIMIT, 640
 
 load_boot_apps:
  movw $APP_META >> 4,%ax
@@ -18,7 +20,7 @@ load_boot_apps:
  movl APP_META+4,%eax
  testl %eax,%eax
  jz app_fail
- cmpl $512,%eax
+ cmpl $APP_PREFIX_LIMIT,%eax
  ja app_fail
  movw %ax,app_left
  shll $9,%eax
