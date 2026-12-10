@@ -6,7 +6,9 @@ DAV1D_OBJECTS := $(patsubst $(DAV1D)/src/%.c,$(DAV1D_BUILD)/%.o,$(wildcard $(DAV
 AV1_HEAP := third_party/picolibc/allocator
 AV1_HEAP_OBJECTS := $(addprefix $(DAV1D_BUILD)/heap/,malloc.o calloc.o realloc.o free.o)
 AV1_STRINGS := $(addprefix $(DAV1D_BUILD)/string/,memcpy.o memset.o memcmp.o)
+# A multilib Linux host compiler still targets the Native32 decoder port.
 DAV1D_FLAGS := -I$(DAV1D_PORT)/include $(COMMON_CFLAGS) $(SOFT_FLOAT) -march=i486 -std=gnu11 -fno-strict-aliasing \
+  -U__linux__ -U__gnu_linux__ \
   -fno-pie -fno-pic -ffunction-sections -fdata-sections -DNDEBUG \
   -I$(DAV1D) -I$(DAV1D)/include -I$(SDK)/include -I$(SDK_BUILD) \
   -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers
