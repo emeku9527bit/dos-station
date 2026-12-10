@@ -55,7 +55,7 @@ static enum file_kind kind_of(const char *name)
 {
   while (*name && *name != '.') ++name;
   if (equal(name, ".ELF")) return EXECUTABLE;
-  if (equal(name, ".PPM")) return PICTURE;
+  if (equal(name, ".PPM") || equal(name, ".MKV")) return PICTURE;
   if (equal(name, ".TXT") || equal(name, ".CFG") || equal(name, ".INI") ||
       equal(name, ".LST") || equal(name, ".LOG") || equal(name, ".MD"))
     return TEXT;

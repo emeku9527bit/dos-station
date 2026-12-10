@@ -21,6 +21,7 @@ NOTICES = {
     'LICENSE.TXT': ROOT / 'LICENSE',
     'PICOLIBC.TXT': ROOT / 'third_party/picolibc/NOTICE',
     'FONT.TXT': ROOT / 'third_party/xorg-fixed/NOTICE',
+    'AV1.TXT': ROOT / 'third_party/dav1d/NOTICE',
     'TINF.TXT': ROOT / 'third_party/tinf/NOTICE',
 }
 CONFIG = {
@@ -107,6 +108,7 @@ def data_disk(directory, output, extras):
 
 
 def application_volume(boot):
+    inspect(boot)
     return unpack_apps(boot)[0]
 
 

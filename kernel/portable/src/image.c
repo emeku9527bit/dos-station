@@ -280,6 +280,7 @@ int k_image_load_static(struct k_image *i, struct k_pmm *p, const struct k_hal *
 
   struct region regions[MAX_SEGMENTS + 1];
   size_t n = 0, total = 0;
+  const size_t load_pages = b[8] == ELF_DOS_ABI_V2 ? K_ELF_LOAD_PAGES : ELF32_LOAD_PAGES;
   bool executable = false, too_many_pages = false;
   const uint64_t stack = top - K_IMAGE_STACK_PAGES * K_PAGE_SIZE;
   const uint64_t limit = stack - K_PAGE_SIZE;
@@ -300,7 +301,7 @@ int k_image_load_static(struct k_image *i, struct k_pmm *p, const struct k_hal *
         return K_EINVAL;
     }
     uint64_t pages = r->length / K_PAGE_SIZE;
-    if (pages > ELF32_LOAD_PAGES - total) {
+    if (pages > load_pages - total) {
       too_many_pages = true;
     } else {
       total += (size_t)pages;
