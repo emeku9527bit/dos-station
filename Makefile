@@ -30,7 +30,7 @@ include mk/native32.mk
 
 MEDIA_TOOL := tools/station_media.py tools/kernel32_image.py tools/make_kernel32_disk.py tools/make_test_disk.py
 MEDIA_CONFIG := apps/command/associations.ini LICENSE third_party/picolibc/NOTICE \
-	third_party/xorg-fixed/NOTICE
+	third_party/xorg-fixed/NOTICE third_party/tinf/NOTICE
 CATALOG := games/README.md $(wildcard games/images/*.png)
 
 .PHONY: iso image test audit

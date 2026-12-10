@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import zlib
 
 SECTOR = 512
 IMAGE_BYTES = 2880 * SECTOR
@@ -21,6 +22,8 @@ APP_DATA = APP_HEADER + SECTOR
 APP_SECTORS = 4480
 APP_PREFIX_LIMIT = 512
 APP_DESCRIPTOR = struct.Struct('<4sII')
+COMPRESSED_PREFIX = struct.Struct('<4sII')
+COMPRESSED_MAGIC = b'K3Z1'
 FALLBACK = ('i386-fallback', 'i386', 'freestanding-raw', FALLBACK_OFFSET)
 BOOT_COMPONENTS = (
     ('stage1', 'i8088', 'bios-boot-sector', 0),
@@ -55,7 +58,7 @@ def encode(profile, sectors, parts, apps=None):
                       ensure_ascii=True, separators=(',', ':'), sort_keys=True).encode('ascii')
 
 
-def inspect_apps(image):
+def unpack_apps(image):
     magic, prefix, total = APP_DESCRIPTOR.unpack_from(image, APP_HEADER)
     if (magic != b'K3AV' or not 1 <= prefix <= APP_PREFIX_LIMIT or total != APP_SECTORS or
             any(image[APP_HEADER + APP_DESCRIPTOR.size:APP_DATA])):
@@ -63,7 +66,25 @@ def inspect_apps(image):
     end = APP_DATA + prefix * SECTOR
     if any(image[end:MANIFEST_OFFSET]):
         raise ValueError('nonzero padding after the application prefix')
-    data = image[APP_DATA:end].ljust(total * SECTOR, b'\0')
+    data = image[APP_DATA:end]
+    if data.startswith(COMPRESSED_MAGIC):
+        _, plain_size, stored_size = COMPRESSED_PREFIX.unpack_from(data)
+        start = COMPRESSED_PREFIX.size
+        if (not plain_size or plain_size % SECTOR or plain_size > total * SECTOR or
+                not 0 < stored_size <= len(data) - start or any(data[start + stored_size:])):
+            raise ValueError('invalid compressed application prefix')
+        inflater = zlib.decompressobj(-15)
+        try:
+            data = inflater.decompress(data[start:start + stored_size], plain_size + 1)
+        except zlib.error as error:
+            raise ValueError('invalid compressed application data') from error
+        if not inflater.eof or inflater.unused_data or len(data) != plain_size:
+            raise ValueError('invalid expanded application size')
+    return data.ljust(total * SECTOR, b'\0'), prefix
+
+
+def inspect_apps(image):
+    data, prefix = unpack_apps(image)
     return dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest(), prefix_sectors=prefix)
 
 
@@ -123,14 +144,20 @@ def build(directory, sectors, applications=None, fallback=None):
         size = len(data.rstrip(b'\0'))
         prefix = (size + SECTOR - 1) // SECTOR
         kernel = fallback.read_bytes()
-        if (len(data) != APP_SECTORS * SECTOR or not 1 <= prefix <= APP_PREFIX_LIMIT or
-                not 0 < len(kernel) <= APP_HEADER - FALLBACK_OFFSET):
-            raise ValueError('release kernel or application payload exceeds its reserved range')
+        if len(data) != APP_SECTORS * SECTOR or not 0 < len(kernel) <= APP_HEADER - FALLBACK_OFFSET:
+            raise ValueError('invalid release kernel or application volume size')
+        stored = data[:prefix * SECTOR]
+        if prefix > APP_PREFIX_LIMIT:
+            deflater = zlib.compressobj(9, zlib.DEFLATED, -15)
+            compressed = deflater.compress(stored) + deflater.flush()
+            stored = COMPRESSED_PREFIX.pack(COMPRESSED_MAGIC, len(stored), len(compressed)) + compressed
+            prefix = (len(stored) + SECTOR - 1) // SECTOR
+        if not 1 <= prefix <= APP_PREFIX_LIMIT:
+            raise ValueError('application payload exceeds its reserved BIOS range')
         image[FALLBACK_OFFSET:FALLBACK_OFFSET + len(kernel)] = kernel
         parts.append(record(FALLBACK, kernel))
         APP_DESCRIPTOR.pack_into(image, APP_HEADER, b'K3AV', prefix, APP_SECTORS)
-        end = APP_DATA + prefix * SECTOR
-        image[APP_DATA:end] = data[:prefix * SECTOR]
+        image[APP_DATA:APP_DATA + len(stored)] = stored
         apps = inspect_apps(image)
     payload = encode(directory.name, sectors, parts, apps)
     if len(payload) > IMAGE_BYTES - MANIFEST_OFFSET - HEADER.size:
