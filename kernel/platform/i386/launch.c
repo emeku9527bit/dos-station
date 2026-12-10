@@ -211,23 +211,80 @@ static int stage_file(void *context, const char *name, size_t limit, struct k_el
     return stage_trusted(context, name, NULL, limit, file);
 }
 
+static struct launch_source elftrust_source(char drive)
+{
+    struct launch_source source = {.pmm = memory, .platform = hal};
+    if (drive == 'B') source.fat = volume;
+#if K32_OHCI_TEST == 7
+    if (drive == 'C') source.fat = x86_ohci_usb_volume(&source.usb_instance, false);
+#endif
+    return source;
+}
+
+static int snapshot_digest(const struct launch_source *source, const char *name,
+                           const struct k_fat_ref *ref, uint8_t digest[K_SHA256_BYTES])
+{
+    struct k_elf_file file = {0};
+    int error = stage_snapshot(source, name, ref, K32_FILE_LIMIT, &file);
+    if (error) return error;
+    k_sha256(file.data, file.size, digest);
+    release_file((void *)source, &file);
+    return K_OK;
+}
+
 int k32_elftrust_digest(const char *path, uint8_t digest[K_SHA256_BYTES])
 {
     char canonical[BSD_DOS_PATH_CAPACITY];
     if (!k32_elftrust_path(path, canonical)) return K_EINVAL;
     if (launching || k32_user_active()) return K_EBUSY;
-    struct launch_source source = {.pmm = memory, .platform = hal};
-    if (*canonical == 'B') source.fat = volume;
-#if K32_OHCI_TEST == 7
-    if (*canonical == 'C') source.fat = x86_ohci_usb_volume(&source.usb_instance, false);
-#endif
+    const struct launch_source source = elftrust_source(canonical[0]);
     if (!source.fat) return K_ENODEV;
-    struct k_elf_file file = {0};
-    int error = stage_snapshot(&source, canonical + 3, NULL, K32_FILE_LIMIT, &file);
+    return snapshot_digest(&source, canonical + 3, NULL, digest);
+}
+
+int k32_elftrust_add_all(char drive, size_t *count, char failed[BSD_DOS_PATH_CAPACITY])
+{
+    *count = 0;
+    failed[0] = 0;
+    if (launching || k32_user_active()) return K_EBUSY;
+    const struct launch_source source = elftrust_source(drive);
+    if (!source.fat) return K_ENODEV;
+
+    const size_t pages = pages_for(source.fat->root_entries * sizeof(struct k32_trust_entry));
+    uint64_t allocation;
+    int error = k_pages_alloc(memory, pages, &allocation);
     if (error) return error;
-    k_sha256(file.data, file.size, digest);
-    release_file(&source, &file);
-    return K_OK;
+    struct k32_trust_entry *entries = hal->phys_to_virt(allocation);
+    if (!entries) __builtin_trap();
+    const uint64_t generation = source.fat->directory_generation;
+    uint32_t cursor = 0;
+    size_t found = 0;
+    for (;;) {
+        struct k_fat_dirent dirent;
+        error = k_fat_dir_next(source.fat, generation, 0, &cursor, K_FAT_DIR_NATIVE, &dirent);
+        if (error == K_ENOENT) {
+            error = K_OK;
+            break;
+        }
+        if (error) break;
+        if (memcmp(dirent.short_key + 8, "ELF", 3)) continue;
+
+        struct k32_trust_entry *entry = &entries[found];
+        *entry = (struct k32_trust_entry){.path = {drive, ':', '\\'}};
+        memcpy(entry->path + 3, dirent.name, dirent.name_bytes);
+        error = snapshot_digest(&source, NULL, &dirent.reference, entry->digest);
+        if (error) {
+            strcpy(failed, entry->path);
+            break;
+        }
+        ++found;
+    }
+    if (!error) {
+        error = source_online(&source) ? k32_elftrust_approve(memory, hal, entries, found) : K_ENODEV;
+        if (!error) *count = found;
+    }
+    release(memory, allocation, pages);
+    return error;
 }
 
 #ifdef K32_DOS16

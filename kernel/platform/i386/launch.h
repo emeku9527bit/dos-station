@@ -28,6 +28,7 @@ int k32_launch(const struct k32_launch_request *,struct k32_launch_result *);
 int k32_launch_boot(const struct k32_launch_request *, struct k_block *,
                     struct k32_launch_result *);
 #endif
+int k32_elftrust_add_all(char drive, size_t *count, char failed[BSD_DOS_PATH_CAPACITY]);
 int k32_elftrust_digest(const char *path, uint8_t digest[K_SHA256_BYTES]);
 #ifdef K32_DOS16
 int k32_stage_com(struct k_pmm *, const struct k_hal *, struct k_fat *, const char *name,

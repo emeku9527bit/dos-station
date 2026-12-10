@@ -66,6 +66,11 @@ To authorize another Native32 binary for the current boot, compare
 required `.SO` files. The loader checks each snapshot before mapping it.
 Changes to the filename or bytes require a matching approval.
 
+To approve the current set of executables in the root of B:, run
+`ELFTRUST ADD *.ELF` at the supervisor prompt `B:\>`. The command records
+each matching name and SHA-256 for the current boot. It updates the list
+after hashing the whole batch. Run `ELFTRUST` to see the resulting entries.
+
 ## DOS games
 
 Use `EXIT` to reach `B:\>`, then run `OPEN B:\GAME.EXE` or

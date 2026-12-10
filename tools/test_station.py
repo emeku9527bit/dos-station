@@ -310,6 +310,11 @@ def check_trust(qemu, iso, cpu, directory):
     files = station_files(iso.parent / 'apps')
     files['TEST.ELF'] = files['FILEMAN.ELF']
     files['CMDALT.ELF'] = files['COMMAND.ELF']
+    for i in range(20):
+        files[f'APP{i:02}.ELF'] = files['FILEMAN.ELF']
+    files['USER.SO'] = files['LIBC.SO']
+    files['SMALL.ELF'] = b'original'
+    files['EMPTY.ELF'] = b''
     original = files['VIDEO.ELF']
     files['VIDEO.ELF'] = original[:-1] + bytes([original[-1] ^ 1])
     # Editing the on-disk description cannot amend the compiled allowlist.
@@ -324,6 +329,9 @@ def check_trust(qemu, iso, cpu, directory):
         assert b'ElfTrustmode=manual' in listing
         assert hashlib.sha256(original).hexdigest().encode() in listing
         assert b'B:\\TEST.ELF' not in listing
+        for name in ('COMMAND', 'COPYCHK', 'DESKTOP', 'FILEMAN', 'OML', 'VIDEO'):
+            assert fr'B:\{name}.ELF'.encode() in listing, listing
+        assert b'B:\\TEST.ELF' in files[TRUST_FILE]
         assert b'Elftrust rejected' in guest.command(r'RUN B:\TEST.ELF')
         assert b'Elftrust rejected' in guest.command(r'RUN B:\VIDEO.ELF')
         assert digest.encode() in guest.command(r'ELFTRUST HASH b:\test.elf')
@@ -341,7 +349,29 @@ def check_trust(qemu, iso, cpu, directory):
         assert b'RUN status=-19' in output, output
         guest.command('EXIT')
         assert command_digest.encode() in guest.command(r'ELFTRUST HASH B:\COMMAND.ELF')
-    print(f'{cpu}: manual ELF trust, explicit SHA-256 approval, changed shipped file refused')
+
+        refused = guest.command('ELFTRUST ADD *.ELF')
+        assert b'B:\\EMPTY.ELF\r\nELFTRUST error=-22' in refused, refused
+        assert b'B:\\APP00.ELF' not in guest.command('ELFTRUST')
+        assert b'EXIT status=0' in guest.command(r'RUN B:\COMMAND.ELF DEL B:\EMPTY.ELF')
+        approved = guest.command(r'ELFTRUST ADD b:\*.elf')
+        assert b'ELFTRUST added 29 ELF files for this boot' in approved, approved
+        assert b'ELFTRUST added 29 ELF files for this boot' in guest.command('ELFTRUST ADD *.ELF')
+
+        listing = guest.command('ELFTRUST')
+        assert b'ElfTrustmode=manual' in listing
+        for name, data in files.items():
+            if name.endswith('.ELF') and name != 'EMPTY.ELF':
+                entry = f'{hashlib.sha256(data).hexdigest()}  B:\\{name}\r\n'.encode()
+                assert listing.count(entry) == 1, entry
+        assert b'B:\\USER.SO' not in listing
+        assert b'EXIT status=0' in guest.command(r'RUN /BUDGET:256 B:\APP19.ELF')
+
+        assert b'EXIT status=0' in guest.command(r'RUN B:\COMMAND.ELF WRITE B:\SMALL.ELF changed')
+        assert b'Elftrust rejected' in guest.command(r'RUN B:\SMALL.ELF')
+        assert b'EXIT status=0' in guest.command(r'RUN B:\COMMAND.ELF WRITE B:\LATER.ELF added')
+        assert b'Elftrust rejected' in guest.command(r'RUN B:\LATER.ELF')
+    print(f'{cpu}: manual ELF trust, exact single and bulk SHA-256 approvals, rollback and mutation rejection')
 
 
 def mz_fixture(payload, *, minimum=16, overlay=0):
@@ -436,6 +466,7 @@ def check_startup_data_disk(qemu, iso, cpu, directory):
         check_startup(guest)
         assert b'External B:\r\n' in guest.command('TYPE MEDIA.TXT', COMMAND_PROMPT)
         exit_command(guest)
+        assert b'ELFTRUST error=-2' in guest.command('ELFTRUST ADD *.ELF')
 
 
 def main():

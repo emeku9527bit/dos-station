@@ -236,21 +236,64 @@ static void open_associated(const struct k32_shell_command *command, struct last
     run(&handler, last);
 }
 
-static void elftrust(const struct k32_shell_command *command)
+static const char trust_help[] =
+    "ELFTRUST | ELFTRUST HASH path | ELFTRUST ADD path sha256 | ELFTRUST ADD *.ELF\n";
+
+static char elftrust_glob(const char *path)
+{
+    char root[3];
+    const char *name = bsd_dos_root_prefix(path, root);
+    if (!name) return 0;
+    const char *glob = "*.ELF";
+    while (*glob && *glob == bsd_dos_upper(*name)) {
+        ++glob;
+        ++name;
+    }
+    return !*glob && !*name ? root[0] : 0;
+}
+
+static void elftrust_add_all(char drive)
+{
+    size_t count;
+    char failed[BSD_DOS_PATH_CAPACITY];
+    int result = k32_elftrust_add_all(drive, &count, failed);
+    if (result) {
+        if (failed[0]) {
+            k_log(&console, failed);
+            k_log(&console, "\n");
+        }
+        error("ELFTRUST error=", result);
+        return;
+    }
+
+    k_log(&console, "ELFTRUST added ");
+    decimal(count);
+    k_log(&console, " ELF files for this boot\n");
+}
+
+static void elftrust(const struct k32_shell_command *command, struct k_pmm *pmm,
+                     const struct k_hal *hal)
 {
     if (!command->argc) {
         k32_elftrust_list(&console);
         return;
     }
-    bool add = command->argc == 3 && !strcmp(command->argv[0], "ADD");
+    bool add = !strcmp(command->argv[0], "ADD");
+    if (add && command->argc == 2) {
+        char drive = elftrust_glob(command->argv[1]);
+        if (drive) elftrust_add_all(drive);
+        else k_log(&console, trust_help);
+        return;
+    }
+    add = add && command->argc == 3;
     if (!add && (command->argc != 2 || strcmp(command->argv[0], "HASH"))) {
-        k_log(&console, "ELFTRUST | ELFTRUST HASH path | ELFTRUST ADD path sha256\n");
+        k_log(&console, trust_help);
         return;
     }
     uint8_t digest[K_SHA256_BYTES];
     int result = k32_elftrust_digest(command->argv[1], digest);
     if (!result && add)
-        result = k32_elftrust_add(command->argv[1], digest, command->argv[2]);
+        result = k32_elftrust_add(pmm, hal, command->argv[1], digest, command->argv[2]);
     if (result) error("ELFTRUST error=", result);
     else if (add) k_log(&console, "ELFTRUST added for this boot\n");
     else {
@@ -298,11 +341,6 @@ static void unmount_usb(const struct k_pmm *pmm, uint32_t *baseline)
 static void dispatch(struct last_run *last, struct k_pmm *pmm, const struct k_hal *hal,
                      uint32_t *baseline)
 {
-#if K32_OHCI_TEST != 7
-    (void)pmm;
-    (void)hal;
-    (void)baseline;
-#endif
     struct k32_shell_command command;
     enum k32_shell_error e = k32_shell_parse(&line,&command);
     if (e) {
@@ -314,11 +352,11 @@ static void dispatch(struct last_run *last, struct k_pmm *pmm, const struct k_ha
         k_log(&console,"HELP | DIR | STATUS\n"
              "RUN [/LEGACY] [/BUDGET:n] B:\\NAME.ELF [arguments...]\n"
              "OPEN [/BUDGET:n] [DRIVE:\\]NAME.EXT\n"
-             "ELFTRUST | ELFTRUST HASH path | ELFTRUST ADD path sha256\n"
              "Root .ELF names use 1-8 letters, digits, _, -, $ or ~.\n"
              "Default startup-v1, budget 64 IRQ0 deliveries (range 1-1024).\n"
              "Legacy takes no arguments. Quote spaces with double quotes; \"\" is empty.\n"
              "Limits: 4160 input bytes, 16 argv entries including path, 4096 argv bytes including NULs.\n");
+        k_log(&console, trust_help);
 #ifdef K32_DOS16
         k_log(&console,"DOS B:\\NAME.COM [command tail]\n");
 #endif
@@ -336,9 +374,12 @@ static void dispatch(struct last_run *last, struct k_pmm *pmm, const struct k_ha
     case SHELL_OPEN:
         open_associated(&command, last);
         break;
-    case SHELL_ELFTRUST:
-        elftrust(&command);
+    case SHELL_ELFTRUST: {
+        uint32_t before = k32_elftrust_pages();
+        elftrust(&command, pmm, hal);
+        *baseline -= k32_elftrust_pages() - before;
         break;
+    }
 #ifdef K32_DOS16
     case SHELL_DOS: {
         struct last_run dos = {.valid = true};
