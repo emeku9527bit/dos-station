@@ -106,7 +106,7 @@ def inspect(image):
     return dict(version=version, manifest_offset=MANIFEST_OFFSET, **description)
 
 
-def build(directory, sectors, applications=None, fallback=None):
+def build(directory, sectors, applications=None, fallback=None, output=None):
     image = bytearray(IMAGE_BYTES)
     parts = []
     windows = limits(sectors)
@@ -139,9 +139,12 @@ def build(directory, sectors, applications=None, fallback=None):
     start = MANIFEST_OFFSET + HEADER.size
     image[start:start + len(payload)] = payload
     inspect(image)
-    temporary = directory / 'e820.img.tmp'
+    output = output or directory / 'e820.img'
+    if output.exists() and output.read_bytes() == image:
+        return
+    temporary = output.with_suffix(output.suffix + '.tmp')
     temporary.write_bytes(image)
-    temporary.replace(directory / 'e820.img')
+    temporary.replace(output)
 
 
 def main():
@@ -152,6 +155,7 @@ def main():
     writer.add_argument('sectors', type=int)
     writer.add_argument('--applications', type=Path)
     writer.add_argument('--fallback', type=Path)
+    writer.add_argument('--output', type=Path)
     reader = subcommands.add_parser('inspect')
     reader.add_argument('image', type=Path)
     args = parser.parse_args()
@@ -159,7 +163,7 @@ def main():
         if args.command == 'build':
             if bool(args.applications) != bool(args.fallback):
                 parser.error('the application volume and fallback kernel are required together')
-            build(args.directory, args.sectors, args.applications, args.fallback)
+            build(args.directory, args.sectors, args.applications, args.fallback, args.output)
         else:
             print(json.dumps(inspect(args.image.read_bytes()), indent=2))
     except (OSError, ValueError) as error:

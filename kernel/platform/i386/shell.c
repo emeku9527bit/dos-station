@@ -474,16 +474,7 @@ _Noreturn void k32_shell(struct k_pmm *pmm, const struct k_hal *hal)
     int mount_error = k32_volume_init(pmm, &app_hal, k32_boot_disk());
     if (!mount_error) {
         k_log(hal, "BOOT APPLICATIONS B: FAT16 MOUNT OK (RAM)\n");
-        static const char startup_path[] = "B:\\COMMAND.ELF";
-        const struct k32_arg arg = {(const unsigned char *)startup_path, sizeof(startup_path) - 1};
-        const struct k32_launch_request startup = {
-            .path = startup_path, .mode = K32_STARTUP_V1, .args = &arg, .argc = 1,
-            .budget = K32_USER_MAX_BUDGET,
-        };
-        k_log(&console, "Autostart ");
-        k_log(&console, startup_path);
-        k_log(&console, "\n");
-        finish_run(&last, k32_launch_boot(&startup, e ? NULL : disk, &last.result));
+        finish_run(&last, k32_launch_boot(e ? NULL : disk, &last.result));
     } else if (!e) {
         int external = k32_volume_replace(disk);
         if (!external) mount_error = K_OK;

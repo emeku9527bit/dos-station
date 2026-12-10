@@ -606,17 +606,32 @@ int k32_launch(const struct k32_launch_request *request, struct k32_launch_resul
 }
 
 #ifdef K32_RELEASE_MEDIA
-int k32_launch_boot(const struct k32_launch_request *request, struct k_block *external,
-                    struct k32_launch_result *result)
+int k32_launch_boot(struct k_block *external, struct k32_launch_result *result)
 {
     if (!volume) return K_ENODEV;
     if (launching || k32_user_active()) return K_EBUSY;
     struct k_fat *boot = volume;
     const uint64_t allocation = volume_allocation;
-    /* Run the shell from the trusted boot volume, with B: as its data volume. */
+    /* Run the selected application from the trusted boot volume with B: as its data volume. */
     if (external && mount_volume(external, true))
         k_log(hal, "External B: mount failed. Using the boot volume.\n");
-    int error = launch(request, result, boot);
+
+    const char *path = "B:\\COMMAND.ELF";
+    static const char start[] = "autostart=start\n";
+    char config[sizeof(start)];
+    size_t used;
+    if (!k32_volume_read("DESKTOP.CFG", config, sizeof(config), &used) &&
+        used == sizeof(start) - 1 && !memcmp(config, start, used))
+        path = "B:\\DESKTOP.ELF";
+    const struct k32_arg arg = {(const unsigned char *)path, strlen(path)};
+    const struct k32_launch_request request = {
+        .path = path, .mode = K32_STARTUP_V1, .args = &arg, .argc = 1,
+        .budget = K32_USER_MAX_BUDGET,
+    };
+    k_log(hal, "Autostart ");
+    k_log(hal, path);
+    k_log(hal, "\n");
+    int error = launch(&request, result, boot);
     if (boot != volume) release(memory, allocation, volume_pages());
     return error;
 }

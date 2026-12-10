@@ -11,7 +11,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from kernel32_image import APP_DATA, APP_SECTORS, SECTOR, inspect
-from make_kernel32_disk import build_volume
+from make_kernel32_disk import FAT16_NAME, build_volume
 from make_test_disk import image, write_sparse
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,8 +24,9 @@ NOTICES = {
 }
 CONFIG = {
     'ASSOC.INI': (ROOT / 'apps/command/associations.ini').read_bytes(),
-    'DESKTOP.CFG': b'autostart=never\n',
 }
+DESKTOP_CONFIG = {choice: f'autostart={choice}\n'.encode('ascii') for choice in ('never', 'start')}
+DOS_COM_MAX = 0xfd00  # K32_DOS_COM_MAX in kernel/platform/i386/dos16.h
 ISO_DATE = '2026010100000000'
 TRUST_FILE = 'ELFTRUST.LST'
 TRUST_MODE = 'ElfTrustmode=manual'
@@ -41,14 +42,22 @@ def elf32(data, name, kind, *, native=True):
 
 
 def app_inventory(files):
-    expected = set(APPLICATIONS + LIBRARIES) | CONFIG.keys() | NOTICES.keys() | {TRUST_FILE}
-    if set(files) != expected:
+    expected = set(APPLICATIONS + LIBRARIES) | CONFIG.keys() | NOTICES.keys() | {TRUST_FILE, 'DESKTOP.CFG'}
+    extras = files.keys() - expected
+    if expected - files.keys() or len(extras) > 1:
         raise ValueError(f'unexpected FAT16 inventory: {sorted(set(files) ^ expected)}')
+    for name in extras:
+        if not name.endswith('.COM') or not FAT16_NAME.fullmatch(name):
+            raise ValueError(f'{name}: expected a FAT16 8.3 .COM filename')
+        if not 1 <= len(files[name]) <= DOS_COM_MAX:
+            raise ValueError(f'{name}: .COM file must be 1 to {DOS_COM_MAX} bytes')
     for name in APPLICATIONS + LIBRARIES:
         elf32(files[name], name, 3 if name in LIBRARIES else 2)
     for name, content in CONFIG.items():
         if files[name] != content:
             raise ValueError(f'{name}: unexpected boot configuration')
+    if files['DESKTOP.CFG'] not in DESKTOP_CONFIG.values():
+        raise ValueError('DESKTOP.CFG: unexpected autostart setting')
     for name, path in NOTICES.items():
         if files[name] != path.read_bytes():
             raise ValueError(f'{name}: missing or altered notice')
@@ -79,19 +88,33 @@ def trust_header(directory, output):
     output.write_text('\n'.join([*entries, '};', '']), encoding='ascii')
 
 
-def station_files(directory):
+def station_files(directory, *, com=None, desktop_autostart='never'):
     files = {name: (directory / name).read_bytes() for name in APPLICATIONS + LIBRARIES}
     files.update(CONFIG)
+    files['DESKTOP.CFG'] = DESKTOP_CONFIG[desktop_autostart]
     files.update({name: path.read_bytes() for name, path in NOTICES.items()})
     files[TRUST_FILE] = trust_list(files)
+    if com is not None:
+        name = com.name.upper()
+        if name in files:
+            raise ValueError(f'duplicate FAT16 file: {name}')
+        with com.open('rb') as executable:
+            files[name] = executable.read(DOS_COM_MAX + 1)
     app_inventory(files)
     return files
 
 
-def volume(directory, output):
-    files = station_files(directory)
+def volume(directory, output, com=None, desktop_autostart='never'):
+    files = station_files(directory, com=com, desktop_autostart=desktop_autostart)
     disk = image(APP_SECTORS, journal=2, fat_sectors=18, roots=128)
-    output.write_bytes(build_volume(files, disk)[0])
+    data, _ = build_volume(files, disk)
+    # Make checks the requested program on each invocation, including when it is removed.
+    if output.exists() and output.read_bytes() == data:
+        return
+    with TemporaryDirectory(dir=output.parent) as work:
+        temporary = Path(work) / output.name
+        temporary.write_bytes(data)
+        temporary.replace(output)
 
 
 def data_disk(directory, output, extras):
@@ -141,7 +164,8 @@ def create_iso(xorriso, boot, kernel, fallback, output):
                         '-b', 'BOOT.IMG', '-c', 'BOOT.CAT', '--boot-catalog-hide',
                         '-o', staged, tree], check=True, env={**os.environ, 'TZ': 'UTC', 'LC_ALL': 'C'})
         audit(xorriso, staged)
-        staged.replace(output)
+        if not output.exists() or output.read_bytes() != staged.read_bytes():
+            staged.replace(output)
 
 
 def audit(xorriso, iso):
@@ -180,6 +204,8 @@ def main():
     vol = subcommands.add_parser('volume')
     vol.add_argument('directory', type=Path)
     vol.add_argument('output', type=Path)
+    vol.add_argument('--com', type=Path)
+    vol.add_argument('--desktop-autostart', choices=DESKTOP_CONFIG, default='never')
     trust = subcommands.add_parser('trust-header')
     trust.add_argument('directory', type=Path)
     trust.add_argument('output', type=Path)
@@ -197,7 +223,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == 'volume':
-            volume(args.directory, args.output)
+            volume(args.directory, args.output, args.com, args.desktop_autostart)
         elif args.command == 'trust-header':
             trust_header(args.directory, args.output)
         elif args.command == 'disk':

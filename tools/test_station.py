@@ -306,6 +306,27 @@ def check_command(guest):
     assert b'EXIT status=-5' in guest.command(r'RUN B:\COMMAND.ELF OPEN B:\MISSING.TXT')
 
 
+def check_dos_com(guest):
+    assert b'\r\nHELLO.COM ' in guest.command('DIR')
+    for tail in (' one', ' two   "three four"$', ''):
+        output = guest.command(r'DOS B:\HELLO.COM' + tail)
+        assert b'\r\nHello from DOS' + tail.encode('ascii') + b'\r\n' in output, output
+        assert b'EXIT status=7 ' in output, output
+
+    command = b'RUN B:\\DESKTOP.ELF'
+    guest.serial.sendall(command + b'\r')
+    check_supervisor_desktop(guest, command + b'\r\n')
+
+
+def check_supervisor_desktop(guest, launch_message):
+    output = guest.wait_serial(b'DESKTOP.ELF READY\r\n')
+    assert launch_message in output, output
+    wait_pixel(guest, 'supervisor-desktop.ppm', 10, 66, '3946a0')
+    guest.serial.sendall(b'\x1b')
+    output = guest.wait_serial(PROMPT)
+    assert b'EXIT status=0 ' in output, output
+
+
 def check_trust(qemu, iso, cpu, directory):
     files = station_files(iso.parent / 'apps')
     files['TEST.ELF'] = files['FILEMAN.ELF']
@@ -440,8 +461,8 @@ def check_desktop_data_disk(qemu, iso, cpu, directory):
         guest.serial.sendall(b'RUN B:\\DESKTOP.ELF\r')
         guest.wait_serial(b'Enter\r\n')
         wait_pixel(guest, 'desktop-autostart.ppm', 85, 123, '242f78')
-        guest.key('3')
-        wait_pixel(guest, 'desktop-autostart-never.ppm', 85, 273, '242f78')
+        guest.key('2')
+        wait_pixel(guest, 'desktop-autostart-start.ppm', 85, 198, '242f78')
         guest.key('ret')
         guest.wait_serial(b'DESKTOP.ELF READY\r\n')
         move_cursor(guest, (320, 240), (365, 205))
@@ -455,8 +476,10 @@ def check_desktop_data_disk(qemu, iso, cpu, directory):
         wait_pixel(guest, 'desktop-video-back.ppm', 85, 156, '3946a0')
         guest.key('esc')
         assert b'RUN status=0' in guest.wait_serial(COMMAND_PROMPT)
-        assert b'autostart=never' in guest.command('TYPE DESKTOP.CFG', COMMAND_PROMPT)
-    print(f'{cpu}: Desktop restored after Video and saved the first-launch choice on FAT16')
+        assert b'autostart=start' in guest.command('TYPE DESKTOP.CFG', COMMAND_PROMPT)
+    with boot(qemu, iso, cpu, directory, disk) as guest:
+        check_supervisor_desktop(guest, b'Autostart B:\\DESKTOP.ELF\r\n')
+    print(f'{cpu}: Desktop restored after Video and autostarted from the saved FAT16 choice')
 
 
 def check_startup_data_disk(qemu, iso, cpu, directory):
@@ -473,6 +496,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('qemu')
     parser.add_argument('iso', type=Path)
+    parser.add_argument('--check-com', action='store_true', help='check HELLO.COM from the ISO volume')
     args = parser.parse_args()
     for cpu in CPUS:
         with TemporaryDirectory(prefix=f'dos-station-{cpu}-') as work:
@@ -481,9 +505,13 @@ def main():
                 check_history(guest)
                 check_desktop(guest)
                 check_command(guest)
+                if args.check_com:
+                    check_dos_com(guest)
             print(f'{cpu}: COMMAND.ELF boot to the display and COM1, history through PS/2 and COM1')
             print(f'{cpu}: Desktop navigation by PS/2 mouse and keyboard, text preview and foreground process return')
             print(f'{cpu}: COMMAND.ELF built-ins, quoted paths, WRITE replacement, child runs and exit')
+            if args.check_com:
+                print(f'{cpu}: HELLO.COM from ISO via COM1, exact PSP tails, exit 7, restart and Native32 Desktop')
             check_desktop_data_disk(args.qemu, args.iso, cpu, Path(work))
             check_startup_data_disk(args.qemu, args.iso, cpu, Path(work))
             check_trust(args.qemu, args.iso, cpu, Path(work))

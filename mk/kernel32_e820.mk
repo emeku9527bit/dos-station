@@ -14,7 +14,9 @@ $(K32_BUILD)/stage2.o: boot/kernel32/stage2.S boot/kernel32/boot_apps.inc mk/ker
 $(K32_BUILD)/stage2.bin: $(K32_BUILD)/stage2.o
 	$(LD) -m elf_i386 -Ttext 0x8000 --oformat binary -e _start -o "$@" "$<"
 
-$(K32_BUILD)/e820.img: $(addprefix $(K32_BUILD)/,stage1.bin stage2.bin kernel.bin boot-apps32.img) \
+$(K32_BUILD)/e820.img: $(K32_BUILD)/boot-apps32.img force-station-media
+$(K32_BUILD)/test-e820.img: $(K32_BUILD)/test-apps32.img
+$(K32_BUILD)/e820.img $(K32_BUILD)/test-e820.img: $(addprefix $(K32_BUILD)/,stage1.bin stage2.bin kernel.bin) \
 		$(K32_FALLBACK)/kernel.bin tools/kernel32_image.py
 	$(PYTHON) tools/kernel32_image.py build "$(K32_BUILD)" "$(K32_SECTORS)" \
-		--applications "$(K32_BUILD)/boot-apps32.img" --fallback "$(K32_FALLBACK)/kernel.bin"
+		--applications "$(filter %.img,$^)" --fallback "$(K32_FALLBACK)/kernel.bin" --output "$@"

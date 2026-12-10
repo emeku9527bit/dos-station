@@ -12,6 +12,9 @@ PYTHON ?= python3
 XORRISO ?= xorriso
 QEMU ?= qemu-system-i386
 HOST_CC ?= cc
+DOS_COM ?=
+DESKTOP_AUTOSTART ?= never
+export DOS_COM DESKTOP_AUTOSTART
 
 COMMON_CFLAGS := -ffreestanding -fno-builtin -fno-stack-protector -fcf-protection=none \
 	-fno-asynchronous-unwind-tables -Os -Wall -Wextra -Werror -D__PREFER_SIZE_OVER_SPEED \
@@ -23,6 +26,7 @@ APP_DIR := $(BUILD)/apps
 APPS := $(addprefix $(APP_DIR)/,DESKTOP.ELF COMMAND.ELF FILEMAN.ELF VIDEO.ELF COPYCHK.ELF OML.ELF)
 LIBRARIES := $(addprefix $(APP_DIR)/,LIBC.SO LIBM.SO)
 ISO := $(BUILD)/dos-station.iso
+TEST_ISO := $(BUILD)/dos-station-test.iso
 
 include mk/kernel32.mk
 include mk/kernel32_e820.mk
@@ -31,25 +35,41 @@ include mk/native32.mk
 MEDIA_TOOL := tools/station_media.py tools/kernel32_image.py tools/make_kernel32_disk.py tools/make_test_disk.py
 MEDIA_CONFIG := apps/command/associations.ini LICENSE third_party/picolibc/NOTICE \
 	third_party/xorg-fixed/NOTICE
+MEDIA_INPUTS := $(APPS) $(LIBRARIES) $(MEDIA_TOOL) $(MEDIA_CONFIG)
 CATALOG := games/README.md $(wildcard games/images/*.png)
 
-.PHONY: iso image test audit
+.PHONY: iso image test audit force-station-media
 iso: $(ISO)
 image: $(K32_BUILD)/e820.img
 
-$(K32_BUILD)/boot-apps32.img: $(APPS) $(LIBRARIES) $(MEDIA_TOOL) $(MEDIA_CONFIG)
-	$(PYTHON) tools/station_media.py volume "$(APP_DIR)" "$@"
+# Check the requested COM file and boot setting even when timestamps match.
+$(K32_BUILD)/boot-apps32.img: $(MEDIA_INPUTS) force-station-media
+	@mkdir -p "$(@D)"
+	$(PYTHON) tools/station_media.py volume "$(APP_DIR)" "$@" \
+		$(if $(DOS_COM),--com "$$DOS_COM") --desktop-autostart "$$DESKTOP_AUTOSTART"
 
-$(SDK_BUILD)/elftrust-default.h: $(APPS) $(LIBRARIES) $(MEDIA_TOOL) $(MEDIA_CONFIG)
+$(K32_BUILD)/test-apps32.img: $(K32_BUILD)/HELLO.COM $(MEDIA_INPUTS)
+	$(PYTHON) tools/station_media.py volume "$(APP_DIR)" "$@" --com "$<"
+
+$(K32_BUILD)/hello.o: tests/fixtures/dos16/hello.S
+	@mkdir -p "$(@D)"
+	$(AS) --32 "$<" -o "$@"
+
+$(K32_BUILD)/HELLO.COM: $(K32_BUILD)/hello.o
+	$(LD) -m elf_i386 -Ttext 0x100 --oformat binary -e _start -o "$@" "$<"
+
+$(SDK_BUILD)/elftrust-default.h: $(MEDIA_INPUTS)
 	@mkdir -p "$(@D)"
 	$(PYTHON) tools/station_media.py trust-header "$(APP_DIR)" "$@"
 
-$(ISO): $(K32_BUILD)/e820.img $(K32_BUILD)/kernel.elf $(K32_FALLBACK)/kernel.elf $(MEDIA_TOOL) $(CATALOG)
-	$(PYTHON) tools/station_media.py iso "$(XORRISO)" "$(K32_BUILD)/e820.img" \
+$(ISO): $(K32_BUILD)/e820.img force-station-media
+$(TEST_ISO): $(K32_BUILD)/test-e820.img
+$(ISO) $(TEST_ISO): $(K32_BUILD)/kernel.elf $(K32_FALLBACK)/kernel.elf $(MEDIA_TOOL) $(CATALOG)
+	$(PYTHON) tools/station_media.py iso "$(XORRISO)" "$(filter %.img,$^)" \
 		"$(K32_BUILD)/kernel.elf" "$(K32_FALLBACK)/kernel.elf" "$@"
 
 audit: $(ISO)
 	$(PYTHON) tools/station_media.py audit "$(XORRISO)" "$(ISO)"
 
-test: audit
-	$(PYTHON) tools/test_station.py "$(QEMU)" "$(ISO)"
+test: audit $(TEST_ISO)
+	$(PYTHON) tools/test_station.py "$(QEMU)" "$(TEST_ISO)" --check-com

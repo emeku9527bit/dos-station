@@ -7,6 +7,8 @@ import struct
 from pathlib import Path
 from make_test_disk import image, prepare_replace_journal, write_sparse
 
+FAT16_NAME = re.compile(r'[A-Z0-9_$~-]{1,8}\.[A-Z0-9_$~-]{1,3}')
+
 
 def build_volume(files, disk=None):
     if disk is None:
@@ -20,7 +22,7 @@ def build_volume(files, disk=None):
     starts = {}
     cluster = 2
     for i, (name, data) in enumerate(files.items()):
-        if not re.fullmatch(r'[A-Z0-9_$~-]{1,8}\.[A-Z0-9_$~-]{1,3}', name):
+        if not FAT16_NAME.fullmatch(name):
             raise ValueError(f'Invalid FAT16 filename: {name}')
         root = root_offset + i * 32
         stem, ext = name.split('.')

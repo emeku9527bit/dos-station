@@ -20,7 +20,7 @@ qemu-system-i386 -machine pc -cpu 486 -m 64 -boot order=d \
   -cdrom build/dos-station.iso -serial stdio -nic none
 ```
 
-DOS Station starts `COMMAND.ELF` from the boot media and shows `CMD>` on
+By default, DOS Station starts `COMMAND.ELF` from the boot media and shows `CMD>` on
 the display and COM1. Use the window keyboard or a serial terminal. The
 built-in B: volume keeps changes in RAM. An AHCI disk with a compatible
 journaled FAT16 volume provides persistent B: storage to the same shell.
@@ -44,8 +44,12 @@ the graphical Desktop or `RUN B:\FILEMAN.ELF` to list files with Fileman.
 Run `RUN B:\DESKTOP.ELF` at `CMD>`. The toolbar, application icons and
 graphical file picker take their layout cues from Costa. [Costa GUI](https://github.com/jacobpalm/costa)
 
+Build with `make -j4 iso DESKTOP_AUTOSTART=start` to open Desktop on boot.
+With an AHCI data disk, the `DESKTOP.CFG` on that disk supplies the autostart
+setting. Press Esc on Desktop's home screen to return to the console.
+
 Click an icon or a file with a PS/2 mouse, or select it with the arrow keys
-or Tab and press Enter. Esc goes back or returns to `CMD>`. In a file list,
+or Tab and press Enter. Esc goes back or returns to the console. In a file list,
 Left and Right move by one page. The keyboard controls also work through COM1.
 
 Files shows the FAT16 root of B:. Run program, Text viewer and Pictures
@@ -71,7 +75,33 @@ To approve the current set of executables in the root of B:, run
 each matching name and SHA-256 for the current boot. It updates the list
 after hashing the whole batch. Run `ELFTRUST` to see the resulting entries.
 
-## DOS games
+## 16-bit DOS programs
+
+To include a flat DOS `.COM` program in the CD's B: root, pass its host
+path as `DOS_COM`. Use 1 to 8 ASCII letters, digits, or `_`, `-`, `$`, `~`
+before the `.COM` extension. The file can be 1 to 64,768 bytes.
+
+```sh
+make -j4 iso DOS_COM=/absolute/path/GAME.COM DESKTOP_AUTOSTART=start
+qemu-system-i386 -machine pc -cpu 486 -m 64 -boot order=d \
+  -cdrom build/dos-station.iso -serial stdio -nic none
+```
+
+Press Esc at Desktop's home screen to reach `B:\>` on COM1. If you start at
+`CMD>`, type `EXIT` first. At `B:\>`, enter the following command.
+
+```text
+DOS B:\GAME.COM one "two words"
+```
+
+The VM86 loader passes up to 126 bytes of command tail, including the
+leading separator, to the DOS PSP. On exit the console prints `EXIT status=`
+with the program's exit code and returns to `B:\>`. Use `RUN B:\DESKTOP.ELF`
+to open Desktop again. Pass the same build settings to `make audit` to
+audit the customized ISO. `make test` also boots a fixture ISO on QEMU
+`486` and `qemu32` and runs `HELLO.COM` from its built-in B: volume.
+
+## DOS MZ games
 
 Use `EXIT` to reach `B:\>`, then run `OPEN B:\GAME.EXE` or
 `RUN B:\OML.ELF B:\GAME.EXE`. OML runs real-mode MZ programs in the Kernel32 VM86 monitor. The
