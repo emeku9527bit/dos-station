@@ -9,7 +9,7 @@
 #define MMIO_BASE 0xd0000000u
 #define MMIO_LIMIT (UINT64_C(1) << 32)
 #ifdef K32_VBE
-#define MMIO_PAGES K32_VM_ENTRIES
+#define MMIO_PAGES K32_WINDOW_ENTRIES
 #else
 #define MMIO_PAGES X86_MMIO_PAGES
 #endif

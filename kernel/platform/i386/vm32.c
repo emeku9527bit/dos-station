@@ -334,6 +334,70 @@ static unsigned char *elf_identity_alias(const struct k32_vm *vm, uint32_t pa, b
     return vm->resolve(pa, K_PAGE_SIZE);
 }
 
+#ifdef K32_RELEASE_MEDIA
+_Static_assert(K32_VM_BASE + K32_WINDOW_ENTRIES * K_PAGE_SIZE == K32_USER_TOP,
+               "the bulk allocation follows the Native32 stack window");
+
+int k32_vm_bulk_alloc(const struct k32_vm *vm, struct k32_bulk_memory *bulk, uint32_t pages)
+{
+    if (!pages || pages > K32_BULK_PAGES || bulk->pages) return K_EINVAL;
+    if (!user_window_ready(vm)) return K32_VM_CORRUPT;
+    k32_page_entry *entries = user_slot(vm, K32_USER_TOP);
+    for (uint32_t i = 0; i < pages; ++i)
+        if (k32_page_read(&entries[i])) return K32_VM_CORRUPT;
+    uint64_t physical;
+    int error = k_pages_alloc(vm->pmm, pages, &physical);
+    if (error) return error;
+    size_t bytes = pages * K_PAGE_SIZE;
+    void *memory = vm->resolve(physical, bytes);
+    if (!memory)
+        return k_pages_free(vm->pmm, physical, pages) ? K32_VM_CORRUPT : K_EFAULT;
+    memset(memory, 0, bytes);
+    for (uint32_t i = 0; i < pages; ++i) {
+        uint32_t offset = i * K_PAGE_SIZE;
+        k32_page_write(&entries[i], leaf_bits((uint32_t)physical + offset, K_VM_USER | K_VM_WRITE));
+        vm->invalidate(K32_USER_TOP + offset);
+    }
+    *bulk = (struct k32_bulk_memory){(uint32_t)physical, pages};
+    return K_OK;
+}
+
+int k32_vm_bulk_alias(const struct k32_vm *vm, const struct k32_bulk_memory *bulk,
+                     uint32_t address, unsigned char **alias)
+{
+    if (address < K32_USER_TOP || !aligned(address) ||
+        (address - K32_USER_TOP) / K_PAGE_SIZE >= bulk->pages)
+        return K_EFAULT;
+    uint32_t pa = bulk->physical + address - K32_USER_TOP;
+    if (!user_window_ready(vm) || bulk->pages > K32_BULK_PAGES ||
+        !data_page(vm, bulk->physical) || !data_page(vm, pa) ||
+        vm->pmm->runs[(bulk->physical - vm->pmm->base) / K_PAGE_SIZE] != bulk->pages ||
+        (k32_page_read(user_slot(vm, address)) & ~(k32_page_bits)(ACCESSED | DIRTY)) !=
+            leaf_bits(pa, K_VM_USER | K_VM_WRITE))
+        return K32_VM_CORRUPT;
+    *alias = elf_identity_alias(vm, pa, true);
+    return *alias ? K_OK : K32_VM_CORRUPT;
+}
+
+int k32_vm_bulk_free(const struct k32_vm *vm, struct k32_bulk_memory *bulk)
+{
+    if (!bulk->pages) return K_OK;
+    for (uint32_t i = 0; i < bulk->pages; ++i) {
+        unsigned char *alias;
+        if (k32_vm_bulk_alias(vm, bulk, K32_USER_TOP + i * K_PAGE_SIZE, &alias))
+            return K32_VM_CORRUPT;
+    }
+    for (uint32_t i = 0; i < bulk->pages; ++i) {
+        uint32_t address = K32_USER_TOP + i * K_PAGE_SIZE;
+        k32_page_write(user_slot(vm, address), 0);
+        vm->invalidate(address);
+    }
+    if (k_pages_free(vm->pmm, bulk->physical, bulk->pages)) return K32_VM_CORRUPT;
+    *bulk = (struct k32_bulk_memory){0};
+    return K_OK;
+}
+#endif
+
 #ifdef K32_PAE
 int k32_vm_code_alias_write(const struct k32_vm *vm, uint64_t physical, bool writable)
 {

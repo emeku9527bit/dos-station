@@ -22,6 +22,7 @@ PROMPT = b'B:\\> '
 COMMAND_PROMPT = b'CMD> '
 JOGO = Path(__file__).resolve().parent.parent / 'tests/fixtures/jogo/JOGO.EXE'
 AV1_CLIP = JOGO.parent.parent / 'video/av1.mkv'
+AV1_PCM_CLIP = AV1_CLIP.with_name('av1pcm.mkv')
 JOGO_SHA256 = '16685c384118920fc94a3e278cb4bff7aff4a0393d007f14bd1e466ffc941340'
 
 
@@ -87,7 +88,7 @@ class Guest:
 
 
 @contextmanager
-def boot(qemu, iso, cpu, directory, disk=None):
+def boot(qemu, iso, cpu, directory, disk=None, audio_capture=None):
     host, child = socket.socketpair()
     try:
         command = [qemu, '-machine', 'pc', '-cpu', cpu, '-m', '64', '-boot', 'order=d',
@@ -99,6 +100,9 @@ def boot(qemu, iso, cpu, directory, disk=None):
             command += ['-device', 'ich9-ahci,id=sata',
                         '-drive', f'if=none,id=data,format=raw,file={disk}',
                         '-device', 'ide-hd,drive=data,bus=sata.0']
+        if audio_capture:
+            command += ['-audiodev', f'wav,id=pcm,path={audio_capture},out.frequency=48000,out.channels=2',
+                        '-device', 'AC97,audiodev=pcm']
         with (directory / 'qemu.log').open('wb') as errors:
             proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=errors, bufsize=0, pass_fds=(child.fileno(),))
@@ -508,6 +512,46 @@ def check_desktop_data_disk(qemu, iso, cpu, directory):
     print(f'{cpu}: Desktop autostart from the saved FAT16 choice')
 
 
+def check_av1_pcm(qemu, iso, cpu, directory):
+    files = station_files(iso.parent / 'apps')
+    files['AV1PCM.MKV'] = AV1_PCM_CLIP.read_bytes()
+    disk, capture = directory / 'pcm-data.img', directory / 'playback.wav'
+    disk.write_bytes(build_volume(files, image(journal=2))[0])
+    with boot(qemu, iso, cpu, directory, disk, audio_capture=capture) as guest:
+        check_startup(guest)
+        guest.serial.sendall(b'OPEN AV1PCM.MKV\r')
+        for name, rgb in [('red', 'e02021'), ('green', '20c051'), ('blue', '203fdf')]:
+            wait_pixel(guest, f'vga-{name}.ppm', 600, 433, rgb)
+        output = guest.wait_serial(COMMAND_PROMPT)
+        assert output.endswith(b'RUN status=0\r\n' + COMMAND_PROMPT), output
+        guest.serial.sendall(b'RUN VIDEO.ELF AV1PCM.MKV\r')
+        wait_pixel(guest, 'vga-restart.ppm', 600, 433, 'e02021')
+        guest.key('q')
+        output = guest.wait_serial(COMMAND_PROMPT)
+        assert output.endswith(b'RUN status=0\r\n' + COMMAND_PROMPT), output
+        assert b'AV1PCM.MKV' in guest.command('DIR', COMMAND_PROMPT)
+        guest.qmp('quit')
+        assert guest.process.wait(timeout=5) == 0
+
+    # Some QEMU WAV backends leave the two length fields zero on shutdown.
+    wav = capture.read_bytes()
+    riff, riff_bytes, wave, fmt, fmt_bytes, encoding, channels, rate, speed, stride, bits, data, data_bytes = (
+        struct.unpack_from('<4sI4s4sIHHIIHH4sI', wav))
+    assert (riff, wave, fmt, data) == (b'RIFF', b'WAVE', b'fmt ', b'data')
+    assert (fmt_bytes, encoding, channels, rate, speed, stride, bits) == (16, 1, 2, 48000, 192000, 4, 16)
+    assert riff_bytes in (0, len(wav) - 8) and data_bytes in (0, len(wav) - 44)
+    samples = list(struct.iter_unpack('<hh', wav[44:]))
+    # The clip includes a two-second mono tone. The AC'97 stream carries it on both channels.
+    active = [(left, right) for left, right in samples if abs(left) > 500]
+    assert len(active) >= 85000, (len(active), len(samples))
+    assert all(left == right for left, right in active)
+    first = next(i for i, (left, _) in enumerate(samples) if abs(left) > 500)
+    second = [left for left, _ in samples[first:first + rate]]
+    crossings = sum(a <= 0 < b for a, b in zip(second, second[1:]))
+    assert 390 <= crossings <= 460, crossings
+    print(f'{cpu}: 640x480 AV1 frame progression, 48 kHz PCM capture and playback restart/stop')
+
+
 def check_startup_data_disk(qemu, iso, cpu, directory):
     disk = directory / 'startup-data.img'
     disk.write_bytes(build_volume({'MEDIA.TXT': b'External B:\n'}, image(journal=2))[0])
@@ -539,6 +583,7 @@ def main():
             if args.check_com:
                 print(f'{cpu}: HELLO.COM from ISO via COM1, exact PSP tails, exit 7, restart and Native32 Desktop')
             check_desktop_data_disk(args.qemu, args.iso, cpu, Path(work))
+            check_av1_pcm(args.qemu, args.iso, cpu, Path(work))
             check_startup_data_disk(args.qemu, args.iso, cpu, Path(work))
             check_trust(args.qemu, args.iso, cpu, Path(work))
             check_games(args.qemu, args.iso, cpu, Path(work))

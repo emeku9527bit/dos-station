@@ -2,6 +2,7 @@
 #include "launch.h"
 #include "console.h"
 #ifdef K32_RELEASE_MEDIA
+#include "ac97.h"
 #include "pmm_boot.h"
 #endif
 #include "pit.h"
@@ -471,6 +472,7 @@ _Noreturn void k32_shell(struct k_pmm *pmm, const struct k_hal *hal)
     k32_console_attach(k32_vbe_framebuffer());
 #endif
 #ifdef K32_RELEASE_MEDIA
+    k32_ac97_init(pmm, hal);
     int mount_error = k32_volume_init(pmm, &app_hal, k32_boot_disk());
     if (!mount_error) {
         k_log(hal, "BOOT APPLICATIONS B: FAT16 MOUNT OK (RAM)\n");

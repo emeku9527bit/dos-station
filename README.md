@@ -59,18 +59,32 @@ After a program exits, the desktop restores the previous view.
 
 ## VIDEO.ELF
 
-At the `CMD>` prompt, use `OPEN CLIP.MKV` or `RUN VIDEO.ELF CLIP.MKV`.
-The Desktop also lists MKV files under Pictures. From the supervisor
-prompt `B:\>`, use `OPEN B:\CLIP.MKV`.
-Create a data disk with `python3 tools/station_media.py disk build/apps build/video.img /absolute/path/CLIP.MKV`
-and attach it as the AHCI drive in the [boot example below](#dos-mz-games).
+Video plays MKV with 8-bit AV1 up to 640×480 and a 48 kHz signed 16-bit
+little-endian PCM track in mono or stereo. Audio goes to AC’97. Video
+also opens binary PPM images and sequences.
 
-Press Q or Esc to stop playback. Video handles binary PPM images and
-sequences, and Matroska video with an 8-bit AV1 track. AV1 playback
-has a 320×240 dimension limit and a
-bounded decoder heap. Larger reference sets can exceed that heap. Smaller
-frames or more frequent keyframes reduce memory use. Playback is silent
-and omits film grain synthesis.
+The following commands make a compatible clip and put it on a FAT16
+data disk. Scaling preserves the source proportions and pads to 640×480.
+
+```sh
+ffmpeg -i input.mkv \
+  -vf 'scale=640:480:force_original_aspect_ratio=decrease,pad=640:480:(ow-iw)/2:(oh-ih)/2' \
+  -c:v libaom-av1 -pix_fmt yuv420p -cpu-used 8 \
+  -c:a pcm_s16le -ar 48000 -ac 2 CLIP.MKV
+python3 tools/station_media.py disk build/apps build/video.img CLIP.MKV
+qemu-system-i386 -machine pc -cpu 486 -m 64 -boot order=d \
+  -cdrom build/dos-station.iso -serial stdio -nic none \
+  -device ich9-ahci,id=sata -drive if=none,id=data,format=raw,file=build/video.img \
+  -device ide-hd,drive=data,bus=sata.0 \
+  -audiodev coreaudio,id=pcm -device AC97,audiodev=pcm
+```
+
+`coreaudio` is the QEMU backend for macOS. Select the playback backend
+available on your host. [QEMU audio options](https://www.qemu.org/docs/master/system/qemu-manpage.html)
+
+At `CMD>`, enter `OPEN CLIP.MKV` or `RUN VIDEO.ELF CLIP.MKV`. At
+`B:\>`, use `OPEN B:\CLIP.MKV`. The Desktop lists MKV files under
+Pictures. Q or Esc stops playback.
 
 ## ELF trust
 

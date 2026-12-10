@@ -5,6 +5,9 @@
 #include "launch.h"
 #include "ps2_keyboard.h"
 #endif
+#ifdef K32_RELEASE_MEDIA
+#include "ac97.h"
+#endif
 
 _Static_assert(BSD32_EFAULT == K_EFAULT && BSD32_EINVAL == K_EINVAL &&
                BSD32_ERANGE == K_ERANGE && BSD32_ENOSYS == K_ENOSYS, "SDK errors");
@@ -23,7 +26,14 @@ static int check_buffer(const struct k32_native *native, struct user_buffer *buf
         size_t offset = address & (K_PAGE_SIZE - 1), size = K_PAGE_SIZE - offset;
         if (size > length) size = length;
         unsigned char *alias;
-        int result = k32_vm_elf_alias(native->vm, native->image, address - offset, writable, &alias);
+        uint32_t page = address - offset;
+        int result;
+#ifdef K32_RELEASE_MEDIA
+        if (page >= K32_USER_TOP && native->process)
+            result = k32_vm_bulk_alias(native->vm, &native->process->bulk, page, &alias);
+        else
+#endif
+            result = k32_vm_elf_alias(native->vm, native->image, page, writable, &alias);
         if (result) return result;
         buffer->fragments[buffer->count++] = (struct fragment){alias + offset, size};
         address += size;
@@ -80,6 +90,9 @@ static const struct service v2_services[] = {
 #endif
 #ifdef K32_VBE
     BSD32_V2_DISPLAY_SERVICES(SERVICE)
+#endif
+#ifdef K32_RELEASE_MEDIA
+    BSD32_V2_PCM_SERVICES(SERVICE)
 #endif
 #ifdef K32_PROCESSES
     BSD32_V2_PROCESS_SERVICES(SERVICE)
@@ -191,6 +204,17 @@ static uint64_t last_handle;
 static unsigned char read_buffer[BSD32_V2_MAX_READ];
 static unsigned char file_stage[K_FAT_REPLACE_MAX];
 static unsigned char startup_stage[BSD32_V2_MAX_STARTUP_BYTES];
+#ifdef K32_RELEASE_MEDIA
+static struct k32_v2_process *pcm_owner;
+
+static void close_pcm(struct k32_v2_process *process)
+{
+    if (pcm_owner == process) {
+        k32_ac97_close();
+        pcm_owner = NULL;
+    }
+}
+#endif
 
 static struct k32_v2_handle *handle_slot(struct k32_v2_process *process, uint64_t handle)
 {
@@ -560,6 +584,9 @@ static int close_handle(struct k32_v2_process *process, uint64_t handle)
     struct k32_v2_handle *slot = handle ? handle_slot(process, handle) : NULL;
     if (!slot) return V2_BAD_HANDLE;
     --slot->object->references;
+#ifdef K32_RELEASE_MEDIA
+    if (slot->object->pcm && !slot->object->references) close_pcm(process);
+#endif
 #ifdef K32_PROCESSES
     if (slot->object->child_handle && !slot->object->references) {
         k32_child_release(process->child);
@@ -1542,6 +1569,10 @@ static int write_handle(const struct k32_native *native, const struct k32_frame 
     if (object->console_access) {
         if (at) return V2_NOT_SEEKABLE;
         if (!(object->console_access & BSD32_V2_CONSOLE_WRITE)) return V2_WRONG_TYPE;
+#ifdef K32_RELEASE_MEDIA
+    } else if (object->pcm) {
+        if (at) return V2_NOT_SEEKABLE;
+#endif
     } else {
         if (!object->file_access) return V2_WRONG_TYPE;
         if (!(object->file_access & BSD32_V2_OPEN_WRITE)) return K_EROFS;
@@ -1557,6 +1588,15 @@ static int write_handle(const struct k32_native *native, const struct k32_frame 
     if (object->console_access) {
         emit_console(native, &data);
         out.transferred = length;
+#ifdef K32_RELEASE_MEDIA
+    } else if (object->pcm) {
+        if (length) {
+            gather(&data, read_buffer);
+            int error = k32_ac97_write(read_buffer, length);
+            if (error) return error == K_EBUSY ? V2_AGAIN : error;
+        }
+        out.transferred = length;
+#endif
     } else {
         int error = write_file(process->volume, object, &data, length, at, &out);
         if (error) return error;
@@ -1577,6 +1617,12 @@ static int flush_file(struct k32_v2_process *process, const struct bsd32_v2_flus
     if (in->flush_flags || in->reserved) return K_EINVAL;
     const struct k32_v2_open_object *object = open_object(process, in->handle);
     if (!object) return V2_BAD_HANDLE;
+#ifdef K32_RELEASE_MEDIA
+    if (object->pcm) {
+        int error = k32_ac97_drain();
+        return error == K_EBUSY ? V2_AGAIN : error;
+    }
+#endif
     if (!object->file_access) return V2_WRONG_TYPE;
     struct k_fat *volume;
     int error = object_volume(process, object, false, &volume);
@@ -1648,10 +1694,57 @@ static int memory_backend(const struct k32_native *native)
     return K_OK;
 }
 
+#ifdef K32_RELEASE_MEDIA
+_Static_assert(BSD32_V2_MAX_BULK_BYTES == K32_BULK_PAGES * K_PAGE_SIZE, "bulk ABI limit");
+
+static int open_pcm(struct k32_v2_process *process, const struct bsd32_v2_pcm_open_request *in,
+                     const struct user_buffer *reply)
+{
+    if (in->rate != BSD32_V2_PCM_RATE || in->channels != BSD32_V2_PCM_CHANNELS)
+        return V2_NOT_SUPPORTED;
+    if (pcm_owner) return K_EBUSY;
+    struct k32_v2_handle *slot = handle_slot(process, 0);
+    struct k32_v2_open_object *object = free_object(process);
+    if (!slot || !object || last_handle == UINT64_MAX) return V2_LIMIT;
+    int error = k32_ac97_open();
+    if (error) return error;
+    pcm_owner = process;
+    *object = (struct k32_v2_open_object){.pcm = true};
+    publish_open(process, slot, object, reply);
+    return K_OK;
+}
+
+static int allocate_bulk(const struct k32_native *native, uint64_t bytes, const struct user_buffer *reply)
+{
+    if (!bytes) return K_EINVAL;
+    if (bytes > BSD32_V2_MAX_BULK_BYTES) return V2_LIMIT;
+    struct k32_bulk_memory *bulk = &native->process->bulk;
+    if (bulk->pages) return V2_LIMIT;
+    int error = memory_backend(native);
+    if (!error)
+        error = k32_vm_bulk_alloc(native->vm, bulk, ((uint32_t)bytes + K_PAGE_SIZE - 1) / K_PAGE_SIZE);
+    if (error) return error;
+    const struct bsd32_v2_mem_alloc_reply out = {
+        WIRE_HEADER(struct bsd32_v2_mem_alloc_reply), K32_USER_TOP, bulk->pages * K_PAGE_SIZE};
+    scatter(reply, &out, sizeof(out));
+    return K_OK;
+}
+
+void k32_native_cleanup(const struct k32_native *native)
+{
+    close_pcm(native->process);
+    if (k32_vm_bulk_free(native->vm, &native->process->bulk)) __builtin_trap();
+}
+#endif
+
 static int allocate_memory(const struct k32_native *native, const struct bsd32_v2_mem_alloc_request *in,
                            const struct user_buffer *reply)
 {
-    if (in->memory_flags || in->reserved) return K_EINVAL;
+    if (in->reserved) return K_EINVAL;
+#ifdef K32_RELEASE_MEDIA
+    if (in->memory_flags == BSD32_V2_MEM_ALLOC_BULK) return allocate_bulk(native, in->bytes, reply);
+#endif
+    if (in->memory_flags) return K_EINVAL;
     size_t pages;
     int error = memory_size(in->bytes, &pages);
     if (!error) error = memory_backend(native);
@@ -1683,6 +1776,13 @@ static int free_memory(const struct k32_native *native, const struct k32_frame *
     struct k_image *image = process->image;
     if (!image || !process->loader) return K_ENOSYS;
     if (image != native->image) return K32_VM_CORRUPT;
+#ifdef K32_RELEASE_MEDIA
+    if (address == K32_USER_TOP && process->bulk.pages) {
+        if (overlap(f->ebx, f->ecx, K32_USER_TOP, process->bulk.pages * K_PAGE_SIZE))
+            return K_EBUSY;
+        return k32_vm_bulk_free(native->vm, &process->bulk);
+    }
+#endif
     for (size_t i = 0; i < BSD32_V2_MAX_MEM_BLOCKS; ++i) {
         struct k32_v2_allocation *block = &process->allocations[i];
         if (!block->pages || block->address != address) continue;
@@ -1874,6 +1974,15 @@ static int release_virtual(const struct k32_native *native, const struct k32_fra
 static int memory_region(const struct k32_v2_process *process, uint64_t address,
                          struct bsd32_v2_mem_info_reply *info)
 {
+#ifdef K32_RELEASE_MEDIA
+    if (address >= K32_USER_TOP && address - K32_USER_TOP < process->bulk.pages * K_PAGE_SIZE) {
+        info->base = K32_USER_TOP;
+        info->size = info->committed = process->bulk.pages * K_PAGE_SIZE;
+        info->kind = BSD32_V2_MEM_KIND_ALLOCATION;
+        info->protection = BSD32_V2_MEM_PROT_READ | BSD32_V2_MEM_PROT_WRITE;
+        return K_OK;
+    }
+#endif
     if (address < K32_ELF_BASE || address >= K32_USER_TOP) return K_EFAULT;
     for (size_t i = 0; i < BSD32_V2_MAX_MEM_BLOCKS; ++i) {
         const struct k32_v2_allocation *block = &process->allocations[i];
@@ -1938,6 +2047,12 @@ static int get_memory_info(const struct k32_native *native, uint64_t address,
         out.base = K32_ELF_BASE;
         out.size = K32_USER_TOP - K32_ELF_BASE;
         out.committed = image->page_count * K_PAGE_SIZE;
+#ifdef K32_RELEASE_MEDIA
+        if (process->bulk.pages) {
+            out.size += BSD32_V2_MAX_BULK_BYTES;
+            out.committed += process->bulk.pages * K_PAGE_SIZE;
+        }
+#endif
         out.kind = BSD32_V2_MEM_KIND_SUMMARY;
     }
     scatter(reply, &out, sizeof(out));
@@ -1994,6 +2109,9 @@ static int v2_dispatch(const struct k32_native *native, struct k32_user_run *run
         struct bsd32_v2_vm_commit_request vm_commit;
         struct bsd32_v2_vm_decommit_request vm_decommit;
         struct bsd32_v2_vm_release_request vm_release;
+#ifdef K32_RELEASE_MEDIA
+        struct bsd32_v2_pcm_open_request pcm_open;
+#endif
 #ifdef K32_PROCESSES
         struct bsd32_v2_spawn_request spawn;
         struct bsd32_v2_join_request wait;
@@ -2064,6 +2182,10 @@ static int v2_dispatch(const struct k32_native *native, struct k32_user_run *run
         return seek_file(native->process, &request.seek, &reply);
     case BSD32_V2_SYS_CONSOLE_OPEN:
         return open_console(native, &request.console_open, &reply);
+#ifdef K32_RELEASE_MEDIA
+    case BSD32_V2_SYS_PCM_OPEN:
+        return open_pcm(native->process, &request.pcm_open, &reply);
+#endif
 #ifdef K32_VBE
     case BSD32_V2_SYS_DISPLAY_LIST:
         return list_displays(native, &reply);

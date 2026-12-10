@@ -6,8 +6,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* EBML (RFC 8794) and Matroska (RFC 9559), with one enabled AV1 video track. */
+/* EBML (RFC 8794) and Matroska (RFC 9559), with AV1 and optional PCM. */
 enum {
+  AV1_MAX_WIDTH = 640, AV1_MAX_HEIGHT = 480,
   MKV_END = 1, MKV_BAD = -300, MKV_UNSUPPORTED = -301,
   MKV_MAGIC = 0x1a45dfa3, MKV_DOCTYPE = 0x4282, MKV_SEGMENT = 0x18538067,
   MKV_INFO = 0x1549a966, MKV_TIMESTAMP_SCALE = 0x2ad7b1,
@@ -16,6 +17,8 @@ enum {
   MKV_DEFAULT_DURATION = 0x23e383, MKV_ENCODINGS = 0x6d80,
   MKV_TRACK_SCALE = 0x23314f, MKV_CODEC_DELAY = 0x56aa,
   MKV_VIDEO = 0xe0, MKV_WIDTH = 0xb0, MKV_HEIGHT = 0xba, MKV_INTERLACED = 0x9a,
+  MKV_AUDIO = 0xe1, MKV_RATE = 0xb5, MKV_CHANNELS = 0x9f, MKV_BITS = 0x6264,
+  MKV_OUTPUT_RATE = 0x78b5,
   MKV_CLUSTER = 0x1f43b675, MKV_TIMESTAMP = 0xe7, MKV_SIMPLE_BLOCK = 0xa3,
   MKV_GROUP = 0xa0, MKV_BLOCK = 0xa1, MKV_DURATION = 0x9b,
 };
@@ -27,8 +30,9 @@ struct mkv {
   void *source;
   uint32_t size, pos, segment_end, cluster_end, scale;
   uint32_t width, height, cluster_time, private_offset, private_size;
-  uint64_t track, default_duration;
-  bool in_cluster, unknown_cluster, have_time;
+  uint64_t track, audio_track, default_duration;
+  uint8_t channels;
+  bool in_cluster, unknown_cluster, have_time, has_audio;
 };
 
 struct mkv_packet {
@@ -145,8 +149,9 @@ static int mkv_info(struct mkv *mkv, uint32_t end)
 
 struct mkv_track {
   uint64_t type, number, enabled, duration, width, height, interlaced;
+  uint64_t channels, bits;
   uint32_t private_offset, private_size;
-  bool av1, incompatible;
+  bool av1, pcm, rate_48k, incompatible;
 };
 
 static int mkv_video(struct mkv *mkv, uint32_t end, struct mkv_track *track)
@@ -168,16 +173,46 @@ static int mkv_video(struct mkv *mkv, uint32_t end, struct mkv_track *track)
 
 static int mkv_codec(struct mkv *mkv, uint32_t end, struct mkv_track *track)
 {
-  uint8_t name[sizeof("V_AV1") - 1];
-  if (end - mkv->pos != sizeof(name)) return 0;
-  int result = mkv_read(mkv, end, name, sizeof(name));
-  if (!result) track->av1 = mkv_equals(name, sizeof(name), "V_AV1");
+  uint8_t name[sizeof("A_PCM/INT/LIT") - 1];
+  size_t length = end - mkv->pos;
+  if (length > sizeof(name)) return 0;
+  int result = mkv_read(mkv, end, name, length);
+  if (!result) {
+    track->av1 = mkv_equals(name, length, "V_AV1");
+    track->pcm = mkv_equals(name, length, "A_PCM/INT/LIT");
+  }
   return result;
+}
+
+static int mkv_audio(struct mkv *mkv, uint32_t end, struct mkv_track *track)
+{
+  while (mkv->pos < end) {
+    struct mkv_element field;
+    int result = mkv_element(mkv, end, &field);
+    if (result || field.unknown) return result ? result : MKV_BAD;
+    if (field.id == MKV_CHANNELS) result = mkv_uint(mkv, field.end, &track->channels);
+    if (field.id == MKV_BITS) result = mkv_uint(mkv, field.end, &track->bits);
+    if (field.id == MKV_RATE || field.id == MKV_OUTPUT_RATE) {
+      /* Matroska stores the frequency as a big-endian IEEE float. */
+      size_t bytes = field.end - mkv->pos;
+      uint64_t value;
+      result = mkv_uint(mkv, field.end, &value);
+      if (!result) {
+        bool rate = (bytes == 4 && value == UINT32_C(0x473b8000)) ||
+                    (bytes == 8 && value == UINT64_C(0x40e7700000000000));
+        if (field.id == MKV_RATE) track->rate_48k = rate;
+        else if (!rate) track->incompatible = true;
+      }
+    }
+    if (result) return result;
+    mkv->pos = field.end;
+  }
+  return 0;
 }
 
 static int mkv_track(struct mkv *mkv, uint32_t end)
 {
-  struct mkv_track track = {.enabled = 1};
+  struct mkv_track track = {.enabled = 1, .channels = 1};
   while (mkv->pos < end) {
     struct mkv_element field;
     int result = mkv_element(mkv, end, &field);
@@ -193,6 +228,7 @@ static int mkv_track(struct mkv *mkv, uint32_t end)
       track.private_size = field.end - mkv->pos;
       break;
     case MKV_VIDEO: result = mkv_video(mkv, field.end, &track); break;
+    case MKV_AUDIO: result = mkv_audio(mkv, field.end, &track); break;
     case MKV_ENCODINGS:
     case MKV_TRACK_SCALE:
     case MKV_CODEC_DELAY: track.incompatible = true; break;
@@ -200,9 +236,9 @@ static int mkv_track(struct mkv *mkv, uint32_t end)
     if (result) return result;
     mkv->pos = field.end;
   }
-  if (track.enabled && track.number && track.type == 1 && !track.incompatible &&
+  if (!mkv->track && track.enabled && track.number && track.type == 1 && !track.incompatible &&
       track.av1 && track.interlaced != 1 &&
-      track.width && track.width <= VIDEO_MAX_WIDTH && track.height && track.height <= VIDEO_MAX_HEIGHT) {
+      track.width && track.width <= AV1_MAX_WIDTH && track.height && track.height <= AV1_MAX_HEIGHT) {
     mkv->track = track.number;
     mkv->width = (uint32_t)track.width;
     mkv->height = (uint32_t)track.height;
@@ -210,12 +246,21 @@ static int mkv_track(struct mkv *mkv, uint32_t end)
     mkv->private_size = track.private_size;
     mkv->default_duration = track.duration ? track.duration : 100000000u;
   }
+  if (track.enabled && track.type == 2) {
+    mkv->has_audio = true;
+    if (!mkv->audio_track && track.number && !track.incompatible && !track.private_size &&
+        track.pcm && track.rate_48k && track.bits == 16 &&
+        (track.channels == 1 || track.channels == 2)) {
+      mkv->audio_track = track.number;
+      mkv->channels = (uint8_t)track.channels;
+    }
+  }
   return 0;
 }
 
 static int mkv_tracks(struct mkv *mkv, uint32_t end)
 {
-  while (mkv->pos < end && !mkv->track) {
+  while (mkv->pos < end) {
     struct mkv_element field;
     int result = mkv_element(mkv, end, &field);
     if (result || field.unknown) return result ? result : MKV_BAD;
@@ -252,6 +297,7 @@ static int mkv_open(struct mkv *mkv)
     if (result) return result;
     if (field.id == MKV_CLUSTER) {
       mkv->pos = start;
+      if (mkv->track && mkv->track == mkv->audio_track) return MKV_BAD;
       return mkv->track ? 0 : MKV_UNSUPPORTED;
     }
     if (field.unknown) return MKV_BAD;
@@ -275,7 +321,14 @@ static int mkv_block(struct mkv *mkv, uint32_t end, struct mkv_packet *packet)
   uint8_t header[3];
   result = mkv_read(mkv, end, header, sizeof(header));
   if (result) return result;
-  if (header[2] & 6) return MKV_UNSUPPORTED; /* One temporal unit per video block. */
+  if (header[2] & 6) {
+    if (track != mkv->audio_track || (header[2] & 6) != 4) return MKV_UNSUPPORTED;
+    /* Fixed-laced PCM frames are contiguous sample data. */
+    uint8_t count;
+    result = mkv_read(mkv, end, &count, 1);
+    if (result) return result;
+    if ((end - mkv->pos) % ((count + 1u) * 2u * mkv->channels)) return MKV_BAD;
+  }
   if (!mkv->have_time || mkv->pos == end) return MKV_BAD;
   int32_t relative = header[0] * 256 + header[1];
   if (relative >= 32768) relative -= 65536;

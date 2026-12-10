@@ -14,4 +14,9 @@ static inline uint8_t k32_in8(uint16_t port)
     __asm__ volatile("inb %1,%0" : "=a"(byte) : "Nd"(port) : "memory");
     return byte;
 }
+
+static inline void k32_out16(uint16_t port, uint16_t word)
+{
+    __asm__ volatile("outw %0,%1" :: "a"(word), "Nd"(port) : "memory");
+}
 #endif

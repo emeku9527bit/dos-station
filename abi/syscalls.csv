@@ -81,3 +81,4 @@ number,name,args,status
 0x0A08,display_present,handle;spec,PROPOSED
 0x0A09,input_open,class;flags,PROPOSED
 0x0A0A,input_read,stream;events;deadline,PROPOSED
+0x0A0B,pcm_open,rate;channels,PROPOSED

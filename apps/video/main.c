@@ -14,7 +14,7 @@ struct movie {
 };
 struct area { uint32_t x, y, width, height; };
 _Static_assert(DAV1D_ERR(ENOMEM) < 0, "dav1d expects negative errors");
-_Static_assert(AV1_HEAP_BYTES >= VIDEO_MAX_WIDTH * VIDEO_MAX_HEIGHT * 3, "PPM raster capacity");
+static unsigned char ppm_pixels[VIDEO_MAX_WIDTH * VIDEO_MAX_HEIGHT * 3];
 
 static int refill(struct movie *movie)
 {
@@ -49,7 +49,7 @@ static int read_pixels(struct movie *movie, const struct video_frame *frame)
     }
     size_t count = movie->used - movie->offset;
     if (count > length - written) count = length - written;
-    for (size_t i = 0; i < count; ++i) video_workspace[written + i] = movie->buffer[movie->offset + i];
+    for (size_t i = 0; i < count; ++i) ppm_pixels[written + i] = movie->buffer[movie->offset + i];
     movie->offset += count;
     written += count;
   }
@@ -109,25 +109,34 @@ static int render(uint64_t display, struct area area, const struct video_frame *
                   const Dav1dPicture *picture)
 {
   uint32_t pixels[DISPLAY_TILE_PIXELS] = {0};
-  uint32_t av1_row[VIDEO_MAX_WIDTH], cached_y = UINT32_MAX;
+  uint32_t av1_row[AV1_MAX_WIDTH], cached_y = UINT32_MAX;
   for (uint32_t x = 0; x < area.width;) {
     uint32_t width = smaller(area.width - x, DISPLAY_TILE_PIXELS);
     for (uint32_t y = 0; y < area.height;) {
       uint32_t height = smaller(area.height - y, DISPLAY_TILE_PIXELS / width);
       if (frame) {
         for (uint32_t row = 0; row < height; ++row) {
-          uint32_t source_y = (y + row) * frame->height / area.height;
-          const unsigned char *source = video_workspace + source_y * frame->width * 3;
+          uint32_t source_y = area.height == frame->height ? y + row :
+                              (y + row) * frame->height / area.height;
           if (picture && source_y != cached_y) {
             for (uint32_t sx = 0; sx < frame->width; ++sx)
               av1_row[sx] = av1_pixel(picture, sx, source_y);
             cached_y = source_y;
           }
-          for (uint32_t column = 0; column < width; ++column) {
-            uint32_t source_x = (x + column) * frame->width / area.width;
-            const unsigned char *color = source + source_x * 3;
-            pixels[row * width + column] = picture ? av1_row[source_x] :
-                ((uint32_t)color[0] << 16) | ((uint32_t)color[1] << 8) | color[2];
+          uint32_t *tile = pixels + row * width;
+          if (picture) {
+            if (area.width == frame->width) {
+              for (uint32_t column = 0; column < width; ++column) tile[column] = av1_row[x + column];
+            } else {
+              for (uint32_t column = 0; column < width; ++column)
+                tile[column] = av1_row[(x + column) * frame->width / area.width];
+            }
+          } else {
+            const unsigned char *source = ppm_pixels + source_y * frame->width * 3;
+            for (uint32_t column = 0; column < width; ++column) {
+              const unsigned char *color = source + (x + column) * frame->width / area.width * 3;
+              tile[column] = ((uint32_t)color[0] << 16) | ((uint32_t)color[1] << 8) | color[2];
+            }
           }
         }
       }
@@ -270,6 +279,147 @@ static int wait_until(uint64_t console, uint64_t deadline)
   }
 }
 
+struct pcm_stream {
+  struct mkv reader;
+  struct mkv_packet packet;
+  uint64_t handle, frames;
+  uint32_t offset;
+  bool eof;
+};
+
+static int pcm_next(struct pcm_stream *pcm)
+{
+  int result;
+  do {
+    result = mkv_next(&pcm->reader, &pcm->packet);
+    if (result == MKV_END) {
+      pcm->eof = true;
+      return 0;
+    }
+    if (result) return result;
+  } while (pcm->packet.time < 0);
+  pcm->offset = 0;
+  return pcm->packet.size % (2u * pcm->reader.channels) ? MKV_BAD : 0;
+}
+
+static int pcm_open(struct pcm_stream *pcm, const struct mkv *mkv, uint64_t console)
+{
+  if (!mkv->audio_track) {
+    const char message[] = "VIDEO: Audio requires 48 kHz 16-bit PCM.\n";
+    return mkv->has_audio ? write_bytes(console, message, sizeof(message) - 1) : 0;
+  }
+  const NATIVE_V2_RECORD(pcm_open_request) request = {
+    NATIVE_V2_HEADER(pcm_open_request), NATIVE_V2_CONST(PCM_RATE), NATIVE_V2_CONST(PCM_CHANNELS),
+  };
+  NATIVE_V2_RECORD(open_reply) out;
+  int result = native_v2_call(NATIVE_V2_CONST(SYS_PCM_OPEN), &request, sizeof(request), &out, sizeof(out));
+  if (result == ERR(NO_DEVICE) || result == ERR(NO_SYSCALL)) {
+    const char message[] = "VIDEO: AC'97 audio output unavailable.\n";
+    return write_bytes(console, message, sizeof(message) - 1);
+  }
+  if (result) return result;
+  pcm->handle = out.handle;
+  pcm->reader = *mkv;
+  pcm->reader.track = mkv->audio_track;
+  return pcm_next(pcm);
+}
+
+static uint64_t pcm_frames(uint64_t nanoseconds)
+{
+  const uint32_t second = 1000000000;
+  return nanoseconds / second * NATIVE_V2_CONST(PCM_RATE) +
+         nanoseconds % second * NATIVE_V2_CONST(PCM_RATE) / second;
+}
+
+static int pcm_queue(struct pcm_stream *pcm, int64_t first)
+{
+  const uint32_t source_stride = 2u * pcm->reader.channels;
+  const uint64_t tolerance = pcm_frames(pcm->reader.scale) + 1;
+  enum { FRAMES = NATIVE_V2_CONST(MAX_WRITE) / 4 };
+  uint16_t samples[2 * FRAMES];
+  while (pcm->handle && !pcm->eof) {
+    if (pcm->offset == pcm->packet.size) {
+      int result = pcm_next(pcm);
+      if (result || pcm->eof) return result;
+    }
+    uint64_t position = pcm_frames(pcm->packet.time >= first ? (uint64_t)(pcm->packet.time - first) : 0);
+    position += pcm->offset / source_stride;
+    uint32_t left = (pcm->packet.size - pcm->offset) / source_stride;
+    if (position + tolerance < pcm->frames) {
+      /* Keep the existing timeline when two packets overlap. */
+      uint64_t overlap = pcm->frames - position;
+      uint32_t skip = overlap < left ? (uint32_t)overlap : left;
+      pcm->offset += skip * source_stride;
+      continue;
+    }
+
+    uint32_t count;
+    bool silence = position > pcm->frames + tolerance;
+    if (silence) {
+      uint64_t gap = position - pcm->frames;
+      count = gap < FRAMES ? (uint32_t)gap : FRAMES;
+      for (uint32_t i = 0; i < 2 * count; ++i) samples[i] = 0;
+    } else {
+      count = smaller(left, FRAMES);
+      int result = pcm->reader.read(pcm->reader.source, pcm->packet.offset + pcm->offset,
+                                    samples, count * source_stride);
+      if (result) return result;
+      if (source_stride == 2) {
+        for (uint32_t i = count; i; --i)
+          samples[2 * i - 1] = samples[2 * i - 2] = samples[i - 1];
+      }
+    }
+    int result = write_bytes(pcm->handle, (const char *)samples, count * 4u);
+    if (result == ERR(AGAIN)) return 0;
+    if (result) return result;
+    if (!silence) pcm->offset += count * source_stride;
+    pcm->frames += count;
+  }
+  return 0;
+}
+
+static int wait_video(struct pcm_stream *pcm, uint64_t console, int64_t first, uint64_t deadline)
+{
+  if (!pcm->handle) return wait_until(console, deadline);
+  for (;;) {
+    int result = pcm_queue(pcm, first);
+    uint64_t now;
+    if (!result) result = monotonic(&now);
+    if (result || now >= deadline) return result;
+    uint64_t next = deadline - now > INPUT_POLL_NS ? now + INPUT_POLL_NS : deadline;
+    result = wait_until(console, next);
+    if (result) return result;
+  }
+}
+
+static int pcm_finish(struct pcm_stream *pcm, uint64_t console, int64_t first)
+{
+  const NATIVE_V2_RECORD(flush_request) request = {
+    NATIVE_V2_HEADER(flush_request), pcm->handle, 0, 0,
+  };
+  uint64_t previous_frames = UINT64_MAX, last_progress = 0;
+  while (pcm->handle) {
+    int result = pcm_queue(pcm, first);
+    if (!result && pcm->eof) {
+      result = native_v2_call(NATIVE_V2_CONST(SYS_FLUSH), &request, sizeof(request), NULL, 0);
+      if (result != ERR(AGAIN)) return result;
+      result = 0;
+    }
+    uint64_t now;
+    if (!result) result = monotonic(&now);
+    if (result) return result;
+    if (previous_frames != pcm->frames) {
+      previous_frames = pcm->frames;
+      last_progress = now;
+    } else if (now - last_progress >= 2000000000u) {
+      return ERR(TIMEOUT);
+    }
+    result = wait_until(console, now + INPUT_POLL_NS);
+    if (result) return result;
+  }
+  return 0;
+}
+
 static int decoder_error(int error)
 {
   if (error == DAV1D_ERR(ENOMEM)) return ERR(NO_MEMORY);
@@ -310,13 +460,14 @@ struct av1_playback {
 };
 
 static int show_av1(uint64_t screen, const NATIVE_V2_RECORD(display_info_reply) *info,
-                    uint64_t console, const Dav1dPicture *picture, uint64_t *start,
+                    uint64_t console, struct pcm_stream *pcm, const Dav1dPicture *picture, uint64_t *start,
                     int64_t *first, uint64_t *last_end)
 {
-  if (picture->p.bpc != 8 || picture->p.w < 1 || picture->p.w > VIDEO_MAX_WIDTH ||
-      picture->p.h < 1 || picture->p.h > VIDEO_MAX_HEIGHT) return MKV_UNSUPPORTED;
+  if (picture->p.bpc != 8 || picture->p.w < 1 || picture->p.w > AV1_MAX_WIDTH ||
+      picture->p.h < 1 || picture->p.h > AV1_MAX_HEIGHT) return MKV_UNSUPPORTED;
   if (*first < 0) {
     *first = picture->m.timestamp;
+    if (pcm->handle && !pcm->eof && pcm->packet.time < *first) *first = pcm->packet.time;
     int result = monotonic(start);
     if (result) return result;
   }
@@ -325,8 +476,14 @@ static int show_av1(uint64_t screen, const NATIVE_V2_RECORD(display_info_reply) 
   if (delay > UINT64_MAX - *start || duration > UINT64_MAX - (*start + delay)) return MKV_BAD;
   uint64_t deadline = *start + delay;
   *last_end = deadline + duration;
-  int result = wait_until(console, deadline);
+  int result = wait_video(pcm, console, *first, deadline);
   if (result) return result;
+  if (pcm->handle) {
+    /* A late picture has already been decoded for references. Skip its blit. */
+    uint64_t now;
+    result = monotonic(&now);
+    if (result || now >= *last_end) return result;
+  }
   struct video_frame frame = {(uint32_t)picture->p.w, (uint32_t)picture->p.h};
   return render(screen, fit(info, &frame), &frame, picture);
 }
@@ -339,7 +496,9 @@ static int av1_frames(struct mkv *mkv, Dav1dContext *decoder, uint64_t console)
   if (result) return result;
 
   Dav1dData data = {0};
+  struct pcm_stream pcm = {0};
   result = stop_requested(console);
+  if (!result) result = pcm_open(&pcm, mkv, console);
   if (!result) result = load_av1_config(mkv, &data);
   int64_t first = -1;
   uint64_t start = 0, last_end = 0;
@@ -367,11 +526,13 @@ static int av1_frames(struct mkv *mkv, Dav1dContext *decoder, uint64_t console)
     if (picture.m.timestamp >= 0) {
       if (first < 0)
         result = render(display.handle, (struct area){0, 0, info.width, info.height}, NULL, NULL);
-      if (!result) result = show_av1(display.handle, &info, console, &picture, &start, &first, &last_end);
+      if (!result) result = show_av1(display.handle, &info, console, &pcm, &picture, &start, &first, &last_end);
     }
     dav1d_picture_unref(&picture);
   }
-  if (!result) result = first >= 0 ? wait_until(console, last_end) : MKV_BAD;
+  if (!result) result = first >= 0 ? wait_video(&pcm, console, first, last_end) : MKV_BAD;
+  if (!result) result = pcm_finish(&pcm, console, first);
+  if (pcm.handle) result = close_handle(pcm.handle, result);
   dav1d_data_unref(&data);
   return close_handle(display.handle, result > 0 ? 0 : result);
 }
@@ -383,19 +544,28 @@ static int play_av1(void *opaque)
   int result = mkv_open(&mkv);
   if (result) return result == MKV_END ? MKV_BAD : result;
 
+  NATIVE_V2_RECORD(mem_alloc_reply) heap;
+  result = bsd32_v2_mem_alloc_bulk(AV1_HEAP_BYTES, &heap);
+  if (result) return result;
+  video_decoder_heap((void *)(uintptr_t)heap.address);
+
   Dav1dSettings settings;
   dav1d_default_settings(&settings);
   settings.n_threads = 1;
   settings.max_frame_delay = 1;
   settings.apply_grain = 0;
   settings.all_layers = 0;
-  settings.frame_size_limit = VIDEO_MAX_WIDTH * VIDEO_MAX_HEIGHT;
+  settings.frame_size_limit = AV1_MAX_WIDTH * AV1_MAX_HEIGHT;
   Dav1dContext *decoder = NULL;
   result = dav1d_open(&decoder, &settings);
-  if (result < 0) return decoder_error(result);
-  result = av1_frames(&mkv, decoder, play->console);
-  dav1d_close(&decoder);
-  return result;
+  if (result < 0) {
+    result = decoder_error(result);
+  } else {
+    result = av1_frames(&mkv, decoder, play->console);
+    dav1d_close(&decoder);
+  }
+  int released = bsd32_v2_mem_free(heap.address);
+  return result ? result : released;
 }
 
 static int play_mkv(struct movie *movie, uint64_t console)
@@ -437,7 +607,7 @@ int main(int argc, char **argv)
       result = play_ppm(&movie, console.handle);
     }
     if (result == MKV_UNSUPPORTED) {
-      const char message[] = "VIDEO: MKV requires 8-bit AV1 at up to 320x240.\n";
+      const char message[] = "VIDEO: MKV requires 8-bit AV1 at up to 640x480.\n";
       write_bytes(console.handle, message, sizeof(message) - 1);
       result = ERR(NOT_SUPPORTED);
     }

@@ -68,13 +68,22 @@ void k_framebuffer_blit(const struct k_framebuffer *f, uint32_t x, uint32_t y,
                         size_t source_pitch)
 {
   unsigned char *destination = (unsigned char *)f->pixels + y * f->pitch + (size_t)x * 4;
+  const bool xrgb = __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ &&
+                    f->red_shift == 16 && f->green_shift == 8 && f->blue_shift == 0;
   for (size_t row = 0; row < height; ++row) {
     volatile uint32_t *out = (void *)(destination + row * f->pitch);
     const unsigned char *in = pixels + row * source_pitch;
-    for (size_t column = 0; column < width; ++column, in += 4) {
-      out[column] = ((uint32_t)in[2] << f->red_shift) |
-                    ((uint32_t)in[1] << f->green_shift) |
-                    ((uint32_t)in[0] << f->blue_shift);
+    if (xrgb) {
+      for (size_t column = 0; column < width; ++column, in += 4) {
+        uint32_t pixel;
+        __builtin_memcpy(&pixel, in, sizeof(pixel));
+        out[column] = pixel & 0x00ffffffu;
+      }
+    } else {
+      for (size_t column = 0; column < width; ++column, in += 4)
+        out[column] = ((uint32_t)in[2] << f->red_shift) |
+                      ((uint32_t)in[1] << f->green_shift) |
+                      ((uint32_t)in[0] << f->blue_shift);
     }
   }
 }

@@ -10,7 +10,7 @@ registry, schema, output = map(Path, sys.argv[1:])
 with registry.open(newline='', encoding='utf-8') as file:
     ids = {row['name']: int(row['number'], 16) for row in csv.DictReader(file)}
 design = json.loads(schema.read_text())
-groups = ('display', 'clock', 'process', 'console_wait', 'pointer', 'code_publish')
+groups = ('display', 'clock', 'process', 'console_wait', 'pointer', 'code_publish', 'pcm')
 service_sets = {'SERVICES': list(design['calls'])}
 service_sets.update({f'{group.upper()}_SERVICES': list(design[group]['calls']) for group in groups})
 for kind in ('constants', 'records', 'calls'):

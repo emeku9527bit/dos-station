@@ -46,6 +46,8 @@
     "ERROR_AGAIN": 20,
     "MAX_MEM_BLOCKS": 8,
     "MAX_MEM_BYTES": 262144,
+    "MEM_ALLOC_BULK": 1,
+    "MAX_BULK_BYTES": 8388608,
     "ERROR_EXISTS": 6,
     "FILE_TYPE_REGULAR": 1,
     "FILE_STAT_LOCAL_TIME": 1,
@@ -1546,6 +1548,18 @@
       "display_open": ["display_open_request", "open_reply", 0],
       "display_info": ["display_info_request", "display_info_reply", 0],
       "display_present": ["display_present_request", null, 4096]
+    }
+  },
+  "pcm": {
+    "constants": {
+      "PCM_RATE": 48000,
+      "PCM_CHANNELS": 2
+    },
+    "records": {
+      "pcm_open_request": [["rate", "u32", 8], ["channels", "u32", 12]]
+    },
+    "calls": {
+      "pcm_open": ["pcm_open_request", "open_reply", 0]
     }
   },
   "pointer": {

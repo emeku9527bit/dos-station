@@ -41,7 +41,6 @@ static uint64_t volume_allocation;
 static struct k_pmm *memory;
 static const struct k_hal *hal;
 static bool launching;
-static struct k_image image;
 static struct k32_v2_process v2_process;
 static uint64_t last_process_generation;
 
@@ -491,6 +490,9 @@ void k32_child_run(struct k32_child *child)
     const struct k32_native native = native_app(&child->image, &child->process);
     if (k32_run_loaded(&native, child->stack, K32_USER_MAX_BUDGET, &child->result)) __builtin_trap();
     if (child->process.child) k32_child_release(child->process.child);
+#ifdef K32_RELEASE_MEDIA
+    k32_native_cleanup(&native);
+#endif
     if (child->process.owns_console_input) native.reset_console_input();
     memset(&child->process, 0, sizeof(child->process));
     unload_child(child, &loader);
@@ -539,40 +541,47 @@ static int launch(const struct k32_launch_request *request, struct k32_launch_re
         return K_EINVAL;
 
     if (k32_hal_elf_vm()->user_first) return K_EBUSY;
-    if (image.page_count || image.cleanup_error || k32_hal_elf_vm()->elf_pages) __builtin_trap();
-    launching = true;
+    if (k32_hal_elf_vm()->elf_pages) __builtin_trap();
     const uint32_t before = memory->available;
+    const size_t image_pages = pages_for(sizeof(struct k_image));
+    uint64_t image_physical;
+    int e = k_pages_alloc(memory, image_pages, &image_physical);
+    if (e) return e;
+    struct k_image *image = hal->phys_to_virt(image_physical);
+    if (!image) __builtin_trap();
+    memset(image, 0, sizeof(*image));
+    launching = true;
     struct k_elf_file app = {0};
     const struct k_elf_source source = {.context = &stage, .read = stage_file, .release = release_file};
     struct k_services services = {0};
     const struct k_hal loader = elf_loader();
-    int e = stage_file(&stage, path + 3, K32_FILE_LIMIT, &app);
+    e = stage_file(&stage, path + 3, K32_FILE_LIMIT, &app);
     if (e) goto finish;
-    e = k_image_load_from_disk(&image, memory, &loader, &app, &services, &source, &result->link);
-    if (image.cleanup_error) __builtin_trap();
+    e = k_image_load_from_disk(image, memory, &loader, &app, &services, &source, &result->link);
+    if (image->cleanup_error) __builtin_trap();
     if (e) goto finish;
     if (!source_online(&stage)) {
         e = K_ENODEV;
         goto finish;
     }
 
-    uint32_t esp = image.stack;
+    uint32_t esp = image->stack;
     if (request->mode == K32_STARTUP_V1) {
         e = k32_startup_prepare(K32_ELF_GUARD+K_PAGE_SIZE,esp,request->argc,request->args,
-                                stack_alias,&image,&esp);
+                                stack_alias,image,&esp);
         if (e == K32_STARTUP_CORRUPT) __builtin_trap();
         if (e) goto finish;
     }
     if (v2_process.handle_count || v2_process.volume || v2_process.owns_console_input ||
         v2_process.generation) __builtin_trap();
-    if (image.syscall_abi == BSD32_V2_MAJOR) {
+    if (image->syscall_abi == BSD32_V2_MAJOR) {
         if (last_process_generation == UINT64_MAX) { e = K_ERANGE; goto finish; }
         v2_process.generation = ++last_process_generation;
         v2_process.volume = volume;
 #if K32_OHCI_TEST == 7
         v2_process.usb_volume = x86_ohci_usb_volume;
 #endif
-        v2_process.image = &image;
+        v2_process.image = image;
         v2_process.loader = &loader;
         v2_process.executing_name = stage.usb_instance ? NULL : path + 3;
         v2_process.cwd_usb_instance = stage.usb_instance;
@@ -582,18 +591,22 @@ static int launch(const struct k32_launch_request *request, struct k32_launch_re
         v2_process.argv = request->args;
         v2_process.argc = request->argc;
     }
-    const struct k32_native native = native_app(&image, v2_process.generation ? &v2_process : NULL);
+    const struct k32_native native = native_app(image, v2_process.generation ? &v2_process : NULL);
     e = k32_run_loaded(&native,esp,request->budget,result);
     /* EXIT, fault and timeout all unwind here. No close packet is required. */
     if (native.process) {
 #ifdef K32_PROCESSES
         if (v2_process.child) k32_child_release(v2_process.child);
 #endif
+#ifdef K32_RELEASE_MEDIA
+        k32_native_cleanup(&native);
+#endif
         if (v2_process.owns_console_input) native.reset_console_input();
         memset(&v2_process, 0, sizeof(v2_process));
     }
 finish:
-    if (k_image_unload(&image,memory,&loader)) __builtin_trap();
+    if (k_image_unload(image,memory,&loader)) __builtin_trap();
+    release(memory, image_physical, image_pages);
     if (app.size) release_file(&stage, &app);
     if (memory->available != before || k32_hal_elf_vm()->elf_pages) __builtin_trap();
     launching = false;

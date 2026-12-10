@@ -54,3 +54,17 @@ for polling, or `UINT64_MAX` for an indefinite wait.
 A display opened with `DISPLAY_RESTORE_CONSOLE` restores the text console
 when its final handle is closed after presenting graphics. This flag is
 used by Desktop for its explicit Exit action.
+
+## Native32 PCM and decoder memory
+
+The DOS Station profile provides `pcm_open` at `0x0A0B`. It takes a
+48,000 Hz rate and two channels and returns an exclusive write handle
+for interleaved signed 16-bit little-endian samples. Each write accepts
+whole stereo frames up to 4,096 bytes. A full queue reports `AGAIN`.
+`flush` reports `AGAIN` while the device is still playing queued
+samples. The last close or process exit stops the stream. The driver
+copies samples into its own DMA buffers.
+
+The `MEM_ALLOC_BULK` flag on `mem_alloc` admits one private allocation
+of up to 8 MiB per process in the DOS Station profile. Video uses this
+range for its decoder. `mem_free` or process exit returns the pages.

@@ -9,8 +9,14 @@
 #endif
 
 #define K32_VM_BASE UINT64_C(0xe0000000)
-#define K32_VM_SIZE (UINT64_C(1) << 22)
-#define K32_VM_ENTRIES 1024u
+#define K32_WINDOW_ENTRIES 1024u
+#ifdef K32_RELEASE_MEDIA
+#define K32_BULK_PAGES 2048u
+#else
+#define K32_BULK_PAGES 0u
+#endif
+#define K32_VM_ENTRIES (K32_WINDOW_ENTRIES + K32_BULK_PAGES)
+#define K32_VM_SIZE ((uint64_t)K32_VM_ENTRIES * K_PAGE_SIZE)
 
 struct k32_vm {
     struct k_pmm *pmm;
@@ -68,6 +74,15 @@ void k32_hal_sync_code(void);
 #endif
 int k32_hal_elf_map(uint64_t va, uint64_t pa, uint32_t flags);
 int k32_hal_elf_unmap(uint64_t va, uint64_t *pa);
+#ifdef K32_RELEASE_MEDIA
+struct k32_bulk_memory {
+    uint32_t physical, pages;
+};
+int k32_vm_bulk_alloc(const struct k32_vm *, struct k32_bulk_memory *, uint32_t pages);
+int k32_vm_bulk_free(const struct k32_vm *, struct k32_bulk_memory *);
+int k32_vm_bulk_alias(const struct k32_vm *, const struct k32_bulk_memory *,
+                     uint32_t address, unsigned char **alias);
+#endif
 #endif
 int k32_paging_acceptance(struct k_pmm *pmm, uint64_t metadata, const struct k_hal *hal);
 int k32_hal_map(uint64_t va, uint64_t pa, uint32_t flags);

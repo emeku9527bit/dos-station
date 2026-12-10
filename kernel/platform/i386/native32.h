@@ -20,6 +20,9 @@ struct k32_v2_open_object {
 #ifdef K32_VBE
     bool display, restore_console;
 #endif
+#ifdef K32_RELEASE_MEDIA
+    bool pcm;
+#endif
     union {
         struct k_fat_ref file;
         uint64_t directory_generation;
@@ -56,6 +59,9 @@ struct k32_v2_process {
     const char *executing_name;
     struct k32_v2_allocation allocations[BSD32_V2_MAX_MEM_BLOCKS];
     struct k32_v2_region regions[BSD32_V2_MAX_OPEN];
+#ifdef K32_RELEASE_MEDIA
+    struct k32_bulk_memory bulk;
+#endif
     uint64_t generation;
     const struct k32_arg *argv;
     size_t argc;
@@ -96,6 +102,9 @@ struct k32_native {
 /* 0 is a fatal trap, 1 resumes with IRET and 2 resumes the kernel. */
 int k32_native_call(const struct k32_native *native, struct k32_user_run *run,
                     struct k32_frame *frame);
+#ifdef K32_RELEASE_MEDIA
+void k32_native_cleanup(const struct k32_native *native);
+#endif
 #ifdef K32_PROCESSES
 int k32_native_complete_wait(const struct k32_native *native);
 int k32_native_complete_input_wait(const struct k32_native *native);

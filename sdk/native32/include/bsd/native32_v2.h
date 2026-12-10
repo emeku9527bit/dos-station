@@ -294,6 +294,13 @@ static inline int32_t bsd32_v2_mem_alloc(uint64_t bytes, struct bsd32_v2_mem_all
     return bsd32_v2_call(BSD32_V2_SYS_MEM_ALLOC, &in, sizeof(in), out, sizeof(*out));
 }
 
+static inline int32_t bsd32_v2_mem_alloc_bulk(uint64_t bytes, struct bsd32_v2_mem_alloc_reply *out)
+{
+    const struct bsd32_v2_mem_alloc_request in = {
+        BSD32_V2_HEADER(struct bsd32_v2_mem_alloc_request), bytes, BSD32_V2_MEM_ALLOC_BULK, 0};
+    return bsd32_v2_call(BSD32_V2_SYS_MEM_ALLOC, &in, sizeof(in), out, sizeof(*out));
+}
+
 static inline int32_t bsd32_v2_mem_free(uint64_t address)
 {
     const struct bsd32_v2_mem_free_request in = {
