@@ -52,12 +52,12 @@ $(K32_BUILD)/boot-apps32.img: $(MEDIA_INPUTS) force-station-media
 $(K32_BUILD)/test-apps32.img: $(K32_BUILD)/HELLO.COM $(MEDIA_INPUTS)
 	$(PYTHON) tools/station_media.py volume "$(APP_DIR)" "$@" --com "$<"
 
-$(K32_BUILD)/hello.o: tests/fixtures/dos16/hello.S
+$(K32_BUILD)/HELLO.COM: tests/fixtures/dos16/hello.S
+$(K32_BUILD)/STDEXEC.COM: tests/fixtures/dos16/stdin_exec.S
+$(K32_BUILD)/HELLO.COM $(K32_BUILD)/STDEXEC.COM:
 	@mkdir -p "$(@D)"
-	$(AS) --32 "$<" -o "$@"
-
-$(K32_BUILD)/HELLO.COM: $(K32_BUILD)/hello.o
-	$(LD) -m elf_i386 -Ttext 0x100 --oformat binary -e _start -o "$@" "$<"
+	$(AS) --32 "$<" -o "$(@:.COM=.o)"
+	$(LD) -m elf_i386 -Ttext 0x100 --oformat binary -e _start -o "$@" "$(@:.COM=.o)"
 
 $(SDK_BUILD)/elftrust-default.h: $(MEDIA_INPUTS)
 	@mkdir -p "$(@D)"
@@ -72,5 +72,5 @@ $(ISO) $(TEST_ISO): $(K32_BUILD)/kernel.elf $(K32_FALLBACK)/kernel.elf $(MEDIA_T
 audit: $(ISO)
 	$(PYTHON) tools/station_media.py audit "$(XORRISO)" "$(ISO)"
 
-test: audit $(TEST_ISO)
-	$(PYTHON) tools/test_station.py "$(QEMU)" "$(TEST_ISO)" --check-com
+test: audit $(TEST_ISO) $(K32_BUILD)/STDEXEC.COM
+	$(PYTHON) tools/test_station.py "$(QEMU)" "$(TEST_ISO)" --check-com --dos-exec "$(K32_BUILD)/STDEXEC.COM"

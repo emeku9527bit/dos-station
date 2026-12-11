@@ -190,7 +190,7 @@ static int validate(struct k_fat *f) {
 enum {
   JOURNAL_LBA=2, JOURNAL_REDO=1, JOURNAL_EMPTY=2, JOURNAL_DELETE=3,
   JOURNAL_RENAME=4, JOURNAL_ATTRIBUTES=5, JOURNAL_TIMES=6, JOURNAL_MKDIR=7,
-  JOURNAL_RMDIR=8,
+  JOURNAL_RMDIR=8, JOURNAL_SERIAL=9,
   JOURNAL_CRC=508, LEGACY_MAX_CHAIN=8, PACKED_MAX_CHAIN=128, LINKS_PER_SECTOR=256
 };
 enum { JOURNAL_FIELDS_SIZE=76, PACKED_FAT_CRC=JOURNAL_FIELDS_SIZE+4*PACKED_MAX_CHAIN,
@@ -256,15 +256,14 @@ static uint16_t link_at(const struct replace_record *r,unsigned chain,unsigned i
   return chain==OLD ? r->old_end:0xffff;
 }
 
-static struct k_fat_time fat_time(uint16_t date,uint16_t time,unsigned hundredths);
 
 static bool journal_times_valid(const unsigned char *before,const unsigned char *after) {
   if (memcmp(before,after,13) || memcmp(before+20,after+20,2) ||
       memcmp(before+26,after+26,6) || !memcmp(before+13,after+13,13)) return false;
-  if (memcmp(before+13,after+13,5) && !fat_time(r16(after+16),r16(after+14),after[13]).valid)
+  if (memcmp(before+13,after+13,5) && !bsd_fat_time_decode(r16(after+16),r16(after+14),after[13]).valid)
     return false;
-  if (memcmp(before+18,after+18,2) && !fat_time(r16(after+18),0,0).valid) return false;
-  return !memcmp(before+22,after+22,4) || fat_time(r16(after+24),r16(after+22),0).valid;
+  if (memcmp(before+18,after+18,2) && !bsd_fat_time_decode(r16(after+18),0,0).valid) return false;
+  return !memcmp(before+22,after+22,4) || bsd_fat_time_decode(r16(after+24),r16(after+22),0).valid;
 }
 
 static bool journal_metadata_valid(const struct replace_record *r) {
@@ -465,16 +464,41 @@ static int journal_wide_store(struct k_fat *f,const struct replace_record *r,uin
   return sync_disk(f);
 }
 
-static int journal_load(struct k_fat *f,struct replace_record *r,bool *pending) {
+/* A serial transition is the one record whose old boot CRC need not match
+ * the currently observed sector. Both complete candidate images must match
+ * before replay is permitted. On success boot contains the new image. */
+static int journal_serial_load(struct k_fat *f,unsigned char *boot) {
+  const unsigned char *p=f->scratch;
+  uint32_t old_crc=r32(p+12),new_crc=r32(p+16);
+  uint32_t old_serial=r32(p+20),new_serial=r32(p+24);
+  if (f->journal_version!=2 || boot[38]!=0x29 || old_serial==new_serial || old_crc==new_crc)
+    return K_EJOURNAL;
+  for (unsigned i=28;i<JOURNAL_CRC;++i) if (p[i]) return K_EJOURNAL;
+  for (unsigned i=0;i<4;++i)
+    if (boot[39+i]!=p[20+i] && boot[39+i]!=p[24+i]) return K_EJOURNAL;
+  w32(boot+39,old_serial);
+  if (k_crc32(boot,512)!=old_crc) return K_EJOURNAL;
+  w32(boot+39,new_serial);
+  return k_crc32(boot,512)==new_crc ? K_OK:K_EJOURNAL;
+}
+
+static int journal_load(struct k_fat *f,struct replace_record *r,bool *pending,
+                        unsigned char *boot,bool *serial_pending) {
   int error=rd(f,JOURNAL_LBA,f->scratch);
   if (error) return error;
   const unsigned char *p=f->scratch;
   uint16_t state=r16(p+10);
   if (memcmp(p,"BSDFAJ",6) || k_fat_journal_version(p[6])!=f->journal_version || p[7] ||
       r16(p+8)!=f->journal_version ||
-      state>JOURNAL_RMDIR || (state>JOURNAL_REDO && f->journal_version!=2) ||
-      r32(p+12)!=f->boot_crc ||
       r32(p+JOURNAL_CRC)!=k_crc32(p,JOURNAL_CRC)) return K_EJOURNAL;
+  *serial_pending=false;
+  if (state==JOURNAL_SERIAL) {
+    error=journal_serial_load(f,boot);
+    if (!error) {*serial_pending=true;*pending=false;}
+    return error;
+  }
+  if (state>JOURNAL_RMDIR || (state>JOURNAL_REDO && f->journal_version!=2) ||
+      r32(p+12)!=f->boot_crc) return K_EJOURNAL;
   static const uint8_t legacy_record_used[]={0,104,216,188};
   unsigned used=!state ? 16:f->journal_version>=4 ? 20:legacy_record_used[f->journal_version];
   if (state==JOURNAL_MKDIR) used=188;
@@ -508,13 +532,14 @@ static int journal_load(struct k_fat *f,struct replace_record *r,bool *pending) 
   return journal_record_valid(f,r) ? K_OK:K_EJOURNAL;
 }
 
-static int journal_store(struct k_fat *f,const struct replace_record *r,uint32_t body_crc) {
+static int journal_store_crc(struct k_fat *f,const struct replace_record *r,uint32_t body_crc,
+                             bool verify,uint32_t boot_crc) {
   unsigned char *p=f->scratch;
   memset(p,0,512);
   memcpy(p,"BSDFAJ",6);
   p[6]=f->journal_version==K_FAT_JOURNAL_GEOMETRY ? 'A':'0'+f->journal_version;
   w16(p+8,f->journal_version);
-  w32(p+12,f->boot_crc);
+  w32(p+12,boot_crc);
   if (r) {
     w16(p+10,r->state);
     if (f->journal_version>=4) {
@@ -543,9 +568,19 @@ static int journal_store(struct k_fat *f,const struct replace_record *r,uint32_t
       else for (unsigned i=0;i<LEGACY_MAX_CHAIN;++i) w32(p+184+4*i,r->data_crc[i]);
     }
   }
-  w32(p+JOURNAL_CRC,k_crc32(p,JOURNAL_CRC));
+  const uint32_t checksum=k_crc32(p,JOURNAL_CRC);
+  w32(p+JOURNAL_CRC,checksum);
   int error=wr(f,JOURNAL_LBA,p);
-  return error ? error:sync_disk(f);
+  if (!error) error=sync_disk(f);
+  if (!error && verify) {
+    error=rd(f,JOURNAL_LBA,p);
+    if (!error && (r32(p+JOURNAL_CRC)!=checksum || k_crc32(p,JOURNAL_CRC)!=checksum))
+      error=K_EIO;
+  }
+  return error;
+}
+static int journal_store(struct k_fat *f,const struct replace_record *r,uint32_t body_crc,bool verify) {
+  return journal_store_crc(f,r,body_crc,verify,f->boot_crc);
 }
 
 /* All changed entries in one atomic FAT sector must describe the same
@@ -584,7 +619,40 @@ static int journal_write_fat(struct k_fat *f,unsigned sector) {
   }
   return K_OK;
 }
-static int journal_publish(struct k_fat *f,const struct replace_record *r) {
+static int journal_verify_sector(struct k_fat *f,uint32_t lba,const unsigned char *expected) {
+  int error=rd(f,lba,f->scratch);
+  if (!error && memcmp(f->scratch,expected,512)) error=K_EIO;
+  return error;
+}
+
+/* The state-9 anchor is already durable (or its write was unacknowledged).
+ * Do not publish the new in-memory fingerprint until both sectors are safe. */
+static int journal_serial_finish(struct k_fat *f,const unsigned char *boot) {
+  uint32_t crc=k_crc32(boot,512);
+  int error=wr(f,0,boot);
+  if (!error) error=sync_disk(f);
+  if (!error) error=journal_verify_sector(f,0,boot);
+  if (!error) error=journal_store_crc(f,0,0,true,crc);
+  if (error) return failed(f,K_EUNCERTAIN);
+  f->boot_crc=crc;
+  memcpy(f->boot_id,boot+39,K_FAT_BOOT_ID_BYTES);
+  f->boot_id_valid=true;
+  return K_OK;
+}
+
+static int journal_verify_metadata(struct k_fat *f,const unsigned char *written,unsigned index) {
+  for (unsigned sector=0;sector<f->fat_sectors;++sector) {
+    if (!(written[sector/8]&(1u<<(sector%8)))) continue;
+    for (unsigned copy=0;copy<f->copies;++copy) {
+      int error=journal_verify_sector(f,f->fat_sector+copy*f->fat_sectors+sector,f->fat+sector*512u);
+      if (error) return error;
+    }
+  }
+  unsigned root_sector=index/16u;
+  return journal_verify_sector(f,f->root_sector+root_sector,f->root+root_sector*512u);
+}
+
+static int journal_publish(struct k_fat *f,const struct replace_record *r,bool verify) {
   unsigned char written[K_FAT_MAX_SECTORS/8]={0};
   int error=K_OK;
   for (unsigned side=0;side<2;++side) for (unsigned i=0;i<r->count[side];++i) {
@@ -595,9 +663,10 @@ static int journal_publish(struct k_fat *f,const struct replace_record *r) {
   }
   if (!error) error=root_save(f,r->index);
   if (!error) error=sync_disk(f);
+  if (!error && verify) error=journal_verify_metadata(f,written,r->index);
   /* Leave the durable redo record eligible for another replay until every
    * mapped metadata sector is stable, including on a second interruption. */
-  if (!error) error=journal_store(f,0,0);
+  if (!error) error=journal_store(f,0,0,verify);
   return error ? failed(f,K_EUNCERTAIN):K_OK;
 }
 /* Only logical data sectors, including zero padding of the last sector,
@@ -606,6 +675,30 @@ static uint32_t staged_lba(struct k_fat *f,const struct replace_record *r,unsign
   uint16_t c=r->clusters[FRESH][sector/f->spc];
   return f->data_sector+(uint32_t)(c-2)*f->spc+sector%f->spc;
 }
+static int journal_verify_staged(struct k_fat *f,const struct replace_record *record) {
+  const bool mkdir=record->state==JOURNAL_MKDIR;
+  const bool stream=f->journal_version>=3 || mkdir;
+  const unsigned size=mkdir ? f->spc*512u : r32(record->after+28);
+  const unsigned sectors=(record->state==JOURNAL_REDO || mkdir) ? (size+511u)/512u:0;
+  uint32_t crc=UINT32_MAX;
+  for (unsigned i=0;i<sectors;++i) {
+    int error=rd(f,staged_lba(f,record,i),f->scratch);
+    if (error) return error;
+    if (stream) {
+      crc=k_crc32_update(crc,f->scratch,512);
+    } else if (k_crc32(f->scratch,512)!=record->data_crc[i]) {
+      return K_EJOURNAL;
+    }
+  }
+  if (stream) {
+    if (~crc!=record->stream_crc) return K_EJOURNAL;
+    if (size%512u)
+      for (unsigned i=size%512u;i<512;++i)
+        if (f->scratch[i]) return K_EJOURNAL;
+  }
+  return K_OK;
+}
+
 enum mount_mode { MOUNT_NORMAL, MOUNT_JOURNAL2, MOUNT_READONLY_DIRS };
 static int load_volume(struct k_fat *f,enum mount_mode mode) {
   struct k_block *b=f->block;
@@ -626,10 +719,15 @@ static int load_volume(struct k_fat *f,enum mount_mode mode) {
   if (f->clusters<4085 || f->clusters>65518 ||
       f->clusters+2>(uint32_t)f->fat_sectors*LINKS_PER_SECTOR) return K_EINVAL;
   unsigned char media=p[21];
-  if (p[38]==0x29 && memcmp(p+43,"NO NAME    ",K_FAT_LABEL_BYTES))
-    memcpy(f->boot_label,p+43,K_FAT_LABEL_BYTES);
+  if (p[38]==0x29) {
+    memcpy(f->boot_id,p+39,K_FAT_BOOT_ID_BYTES);
+    f->boot_id_valid=true;
+    if (memcmp(p+43,"NO NAME    ",K_FAT_LABEL_BYTES))
+      memcpy(f->boot_label,p+43,K_FAT_LABEL_BYTES);
+  }
   struct replace_record *record=&f->redo;
-  bool pending=false;
+  bool pending=false,serial_pending=false;
+  unsigned char boot[512];
   if (mode==MOUNT_JOURNAL2 && (b->read_only || memcmp(p+3,"BSDJRNL2",8))) return K_EROFS;
   if (!memcmp(p+3,"BSDJRNL",7)) {
     unsigned version=k_fat_journal_version(p[10]);
@@ -638,9 +736,10 @@ static int load_volume(struct k_fat *f,enum mount_mode mode) {
     if (!version || f->fat_sector<min_reserved || f->copies!=2) return K_EJOURNAL;
     f->journal_version=(uint8_t)version;
     f->boot_crc=k_crc32(p,512);
-    e=journal_load(f,record,&pending);
+    memcpy(boot,p,sizeof(boot));
+    e=journal_load(f,record,&pending,boot,&serial_pending);
     if (e) return e;
-    if (f->readonly_dirs && pending) return K_EJOURNAL;
+    if (f->readonly_dirs && (pending || serial_pending)) return K_EJOURNAL;
   }
   for (unsigned s=0;s<f->fat_sectors;++s) {
     unsigned char *primary=f->fat+s*512u;
@@ -659,29 +758,17 @@ static int load_volume(struct k_fat *f,enum mount_mode mode) {
   e=validate(f);if (e) return pending ? K_EJOURNAL:e;
   if (pending) {
     if (record->state==JOURNAL_RMDIR && directory_has_children(f,record->index)) return K_EJOURNAL;
-    bool mkdir=record->state==JOURNAL_MKDIR;
-    unsigned size=mkdir ? f->spc*512u : r32(record->after+28);
-    unsigned sectors=(record->state==JOURNAL_REDO || mkdir) ? (size+511u)/512u:0;
-    uint32_t crc=UINT32_MAX;
-    for (unsigned i=0;i<sectors;++i) {
-      e=rd(f,staged_lba(f,record,i),f->scratch);
-      if (e) return e;
-      if (f->journal_version>=3 || mkdir) {
-        crc=k_crc32_update(crc,f->scratch,512);
-      } else if (k_crc32(f->scratch,512)!=record->data_crc[i]) {
-        return K_EJOURNAL;
-      }
-    }
-    if (f->journal_version>=3 || mkdir) {
-      if (~crc!=record->stream_crc) return K_EJOURNAL;
-      if (size%512u)
-        for (unsigned i=size%512u;i<512;++i)
-          if (f->scratch[i]) return K_EJOURNAL;
-    }
+    e=journal_verify_staged(f,record);if (e) return e;
     journal_apply(f,record);
-    if (validate(f) || (mkdir && directory_has_children(f,record->index))) return K_EJOURNAL;
+    if (validate(f) || (record->state==JOURNAL_MKDIR && directory_has_children(f,record->index)))
+      return K_EJOURNAL;
     if (b->read_only) return K_EROFS;
-    e=journal_publish(f,record);if (e) return e;
+    e=journal_publish(f,record,false);if (e) return e;
+    f->recovered=true;
+  }
+  if (serial_pending) {
+    if (b->read_only) return K_EROFS;
+    e=journal_serial_finish(f,boot);if (e) return e;
     f->recovered=true;
   }
   f->mount_generation=++f->directory_generation;
@@ -704,6 +791,41 @@ static int mount(struct k_fat *f,struct k_block *b,enum mount_mode mode,
 }
 int k_fat_mount(struct k_fat *f,struct k_block *b) {
   return mount(f,b,MOUNT_NORMAL,NULL);
+}
+
+int k_fat_set_serial(struct k_fat *f,uint64_t generation,uint32_t expected,uint32_t serial) {
+  int error=lock_write(f);
+  if (error) return error;
+  if (f->journal_version!=2 || !f->boot_id_valid) return done(f,K_ENOSYS);
+  if (generation!=f->mount_generation || expected!=r32(f->boot_id)) return done(f,K_ESTALE);
+
+  unsigned char boot[512];
+  error=rd(f,0,boot);
+  if (error) return done(f,error);
+  if (boot[38]!=0x29 || memcmp(boot+3,"BSDJRNL2",8) ||
+      r32(boot+39)!=expected || k_crc32(boot,sizeof(boot))!=f->boot_crc)
+    return done(f,failed(f,K_EJOURNAL));
+  bool pending=false,serial_pending=false;
+  error=journal_load(f,&f->redo,&pending,boot,&serial_pending);
+  if (error || pending || serial_pending)
+    return done(f,failed(f,error ? error:K_EJOURNAL));
+  if (serial==expected) return done(f,K_OK);
+
+  uint32_t old_crc=f->boot_crc;
+  w32(boot+39,serial);
+  uint32_t new_crc=k_crc32(boot,sizeof(boot));
+  if (new_crc==old_crc) return done(f,K_EINVAL);
+  unsigned char *p=f->scratch;
+  memset(p,0,512);
+  memcpy(p,"BSDFAJ2",7);
+  w16(p+8,2);w16(p+10,JOURNAL_SERIAL);
+  w32(p+12,old_crc);w32(p+16,new_crc);
+  w32(p+20,expected);w32(p+24,serial);
+  w32(p+JOURNAL_CRC,k_crc32(p,JOURNAL_CRC));
+  error=wr(f,JOURNAL_LBA,p);
+  if (!error) error=sync_disk(f);
+  if (error) return done(f,failed(f,K_EUNCERTAIN));
+  return done(f,journal_serial_finish(f,boot));
 }
 int k_fat_mount_journal2(struct k_fat *f,struct k_block *b) {
   return mount(f,b,MOUNT_JOURNAL2,NULL);
@@ -753,50 +875,8 @@ int k_fat_stat_open(struct k_fat *f,const char *name,uint32_t *size,bool writing
 int k_fat_stat(struct k_fat *f,const char *name,uint32_t *size) {
   return k_fat_stat_open(f,name,size,false);
 }
-static bool leap(unsigned year) {
-  return year%4==0 && (year%100!=0 || year%400==0);
-}
-
-static const uint8_t days_in_month[]={31,28,31,30,31,30,31,31,30,31,30,31};
-
-static unsigned month_days(unsigned year,unsigned month) {
-  return days_in_month[month-1]+(month==2 && leap(year));
-}
-
-/* Express FAT's civil date as nominal seconds from 1970-01-01. No zone is
- * stored in FAT16, so callers must not interpret this value as UTC. */
-static struct k_fat_time fat_time(uint16_t date,uint16_t time,unsigned hundredths) {
-  unsigned year=1980u+(date>>9),month=(date>>5)&15u,day=date&31u;
-  unsigned hour=time>>11,minute=(time>>5)&63u,second=2u*(time&31u);
-  if (!month || month>12 || !day || hour>23 || minute>59 || second>58 || hundredths>199)
-    return (struct k_fat_time){0};
-  if (day>month_days(year,month))
-    return (struct k_fat_time){0};
-  unsigned days=day-1;
-  for (unsigned y=1970;y<year;++y) days+=365u+leap(y);
-  for (unsigned m=1;m<month;++m) days+=month_days(year,m);
-  int64_t seconds=(int64_t)days*86400+hour*3600u+minute*60u+second+hundredths/100u;
-  return (struct k_fat_time){seconds,(hundredths%100u)*10000000u,true};
-}
-
 struct k_fat_time k_fat_time_from_dos(uint16_t date,uint16_t time) {
-  return fat_time(date,time,0);
-}
-
-static int encode_time(const struct k_fat_time *stamp,uint16_t *date,uint16_t *time,uint8_t *fraction) {
-  /* The 1980–2107 FAT epoch span fits in unsigned 32-bit seconds. */
-  if (stamp->seconds<INT64_C(315532800) || stamp->seconds>=INT64_C(4354819200) ||
-      stamp->nanoseconds>=1000000000u) return K_ERANGE;
-  uint32_t seconds=(uint32_t)(stamp->seconds-INT64_C(315532800));
-  unsigned days=seconds/86400u;
-  unsigned year=1980,month=1;
-  while (days>=365u+leap(year)) {days-=365u+leap(year);++year;}
-  while (days>=month_days(year,month)) {days-=month_days(year,month);++month;}
-  *date=(uint16_t)(((year-1980u)<<9)|(month<<5)|(days+1));
-  unsigned day_time=seconds%86400u;
-  *time=(uint16_t)(((day_time/3600u)<<11)|(((day_time/60u)%60u)<<5)|((day_time%60u)/2));
-  *fraction=(uint8_t)((day_time%2u)*100u+stamp->nanoseconds/10000000u);
-  return K_OK;
+  return bsd_fat_time_decode(date,time,0);
 }
 
 static void file_info(const struct k_fat *f,unsigned i,struct k_fat_info *out) {
@@ -806,9 +886,9 @@ static void file_info(const struct k_fat *f,unsigned i,struct k_fat_info *out) {
     .size=size,.allocated=(uint64_t)count_for(f,size)*f->spc*512u,
     .generation=(uint64_t)file_reference(f,i).generation+1,.index=i,.attributes=entry[11],
     .dos_modified_date=r16(entry+24),.dos_modified_time=r16(entry+22),
-    .created=fat_time(r16(entry+16),r16(entry+14),entry[13]),
-    .modified=fat_time(r16(entry+24),r16(entry+22),0),
-    .accessed=fat_time(r16(entry+18),0,0),
+    .created=bsd_fat_time_decode(r16(entry+16),r16(entry+14),entry[13]),
+    .modified=bsd_fat_time_decode(r16(entry+24),r16(entry+22),0),
+    .accessed=bsd_fat_time_decode(r16(entry+18),0,0),
   };
 }
 
@@ -1037,17 +1117,30 @@ static int journal_plan(struct k_fat *f,unsigned index,const unsigned char *key,
   return journal_record_valid(f,record) ? K_OK:K_EIO;
 }
 
-static int journal_finish(struct k_fat *f,const struct replace_record *record) {
+static bool staging_io_fault(int error) {
+  return error==K_EIO || error==K_ETIMEDOUT;
+}
+
+static int journal_finish(struct k_fat *f,const struct replace_record *record,bool verify,
+                          bool *staging_fault) {
   int error=sync_disk(f);
-  if (error) return error;
+  if (!error && verify) {
+    /* The old file still owns its clusters, and the redo record is idle. */
+    error=journal_verify_staged(f,record);
+    if (error==K_EJOURNAL) error=K_EIO;
+  }
+  if (error) {
+    if (staging_fault) *staging_fault=staging_io_fault(error);
+    return error;
+  }
   uint32_t body_crc=0;
   if (f->journal_version>=6) error=journal_wide_store(f,record,&body_crc);
   else if (f->journal_version>=4) error=journal_packed_store(f,record,&body_crc);
   if (error) return error;
-  error=journal_store(f,record,body_crc);
+  error=journal_store(f,record,body_crc,verify);
   if (error) return failed(f,K_EUNCERTAIN);
   journal_apply(f,record);
-  error=journal_publish(f,record);
+  error=journal_publish(f,record,verify);
   if (!error) {
     if (memcmp(record->before,record->after,11)) directory_changed(f);
     if (!active(record->before) && active(record->after)) ++f->slot_generation[record->index];
@@ -1055,7 +1148,7 @@ static int journal_finish(struct k_fat *f,const struct replace_record *record) {
   return error;
 }
 
-int k_fat_mkdir_root(struct k_fat *f,const char *name) {
+int k_fat_mkdir_root_with_verify(struct k_fat *f,const char *name,bool verify) {
   int error=lock_write(f);
   if (error) return error;
   if (f->journal_version!=2 || !f->dir_cache) return done(f,K_EROFS);
@@ -1091,12 +1184,15 @@ int k_fat_mkdir_root(struct k_fat *f,const char *name) {
     if (error) return done(f,error);
   }
   record->stream_crc=~crc;
-  error=journal_finish(f,record);
+  error=journal_finish(f,record,verify,NULL);
   if (!error) f->directory_sectors+=f->spc;
   return done(f,error);
 }
+int k_fat_mkdir_root(struct k_fat *f,const char *name) {
+  return k_fat_mkdir_root_with_verify(f,name,false);
+}
 
-int k_fat_rmdir_root(struct k_fat *f,const char *name) {
+int k_fat_rmdir_root_with_verify(struct k_fat *f,const char *name,bool verify) {
   int error=lock_write(f);
   if (error) return error;
   if (f->journal_version!=2 || !f->dir_cache) return done(f,K_EROFS);
@@ -1104,7 +1200,8 @@ int k_fat_rmdir_root(struct k_fat *f,const char *name) {
   error=find_kind(f,name,true,&index);
   if (error) return done(f,error);
   const unsigned char *entry=f->root+32u*index;
-  if ((entry[11]&1) || directory_has_children(f,index)) return done(f,K_EBUSY);
+  if (entry[11]&1) return done(f,K_EROFS);
+  if (directory_has_children(f,index)) return done(f,K_ENOTEMPTY);
 
   struct replace_record *record=journal_new_record(f,index,JOURNAL_RMDIR);
   unsigned char seen[K_FAT_MAX_SECTORS/8]={0};
@@ -1120,9 +1217,12 @@ int k_fat_rmdir_root(struct k_fat *f,const char *name) {
   record->old_end=(uint16_t)c;
   deleted_entry(record->after);
   if (!journal_record_valid(f,record)) return done(f,K_EIO);
-  error=journal_finish(f,record);
+  error=journal_finish(f,record,verify,NULL);
   if (!error) f->directory_sectors-=(uint16_t)(record->count[OLD]*f->spc);
   return done(f,error);
+}
+int k_fat_rmdir_root(struct k_fat *f,const char *name) {
+  return k_fat_rmdir_root_with_verify(f,name,false);
 }
 
 static int journal_write_sector(struct k_fat *f,unsigned i,const unsigned char *data,
@@ -1135,7 +1235,8 @@ static int journal_write_sector(struct k_fat *f,unsigned i,const unsigned char *
 }
 
 static int journal_replace(struct k_fat *f,unsigned index,const unsigned char *key,
-                           const unsigned char *data,uint32_t size,uint8_t attributes,bool deleting) {
+                           const unsigned char *data,uint32_t size,uint8_t attributes,bool deleting,
+                           bool verify,bool *staging_fault) {
   struct replace_record *record=&f->redo;
   int error=journal_plan(f,index,key,size,attributes,deleting);
   if (error) return error;
@@ -1144,10 +1245,13 @@ static int journal_replace(struct k_fat *f,unsigned index,const unsigned char *k
     unsigned n=size-i*512u;
     if (n>512) n=512;
     error=journal_write_sector(f,i,data+i*512u,n,&crc);
-    if (error) return error;
+    if (error) {
+      if (staging_fault) *staging_fault=staging_io_fault(error);
+      return error;
+    }
   }
   if (f->journal_version>=3) record->stream_crc=~crc;
-  return journal_finish(f,record);
+  return journal_finish(f,record,verify,staging_fault);
 }
 
 /* Copy to a new root entry under one volume lock. Staged clusters remain
@@ -1194,7 +1298,7 @@ int k_fat_copy(struct k_fat *f,const char *source,const char *destination,bool v
     if (!error && actual!=source_crc) error=K_EIO;
     if (error) return done(f,error);
   }
-  error=journal_finish(f,&f->redo);
+  error=journal_finish(f,&f->redo,false,NULL);
   if (!error && verify && checksum) *checksum=~source_crc;
   return done(f,error);
 }
@@ -1213,8 +1317,8 @@ static int replace_target(struct k_fat *f,const char *name,unsigned char key[11]
   return r32(entry+28)>k_fat_replace_limit(f) ? K_ERANGE:K_OK;
 }
 
-int k_fat_create_prepared(struct k_fat *f,const char *name,uint8_t attributes,
-                          struct k_fat_ref *reference) {
+int k_fat_create_prepared_with_verify(struct k_fat *f,const char *name,uint8_t attributes,
+                                      struct k_fat_ref *reference,bool verify) {
   int error=lock_write(f);
   if (error) return error;
   if (f->journal_version!=2) return done(f,K_EROFS);
@@ -1228,12 +1332,18 @@ int k_fat_create_prepared(struct k_fat *f,const char *name,uint8_t attributes,
   unsigned char key[11];
   error=fat_name83(name,key);
   if (error) return done(f,error);
-  error=journal_replace(f,index,key,NULL,0,attributes,false);
+  error=journal_replace(f,index,key,NULL,0,attributes,false,verify,NULL);
   if (!error && reference) *reference=file_reference(f,index);
   return done(f,error);
 }
+int k_fat_create_prepared(struct k_fat *f,const char *name,uint8_t attributes,
+                          struct k_fat_ref *reference) {
+  return k_fat_create_prepared_with_verify(f,name,attributes,reference,false);
+}
 
-int k_fat_replace_ref(struct k_fat *f,const struct k_fat_ref *reference,const void *data,size_t size) {
+int k_fat_replace_ref_with_status(struct k_fat *f,const struct k_fat_ref *reference,
+                                  const void *data,size_t size,bool verify,bool *staging_fault) {
+  if (staging_fault) *staging_fault=false;
   int error=lock_write(f);
   if (error) return error;
   if (f->journal_version!=2) return done(f,K_EROFS);
@@ -1242,8 +1352,13 @@ int k_fat_replace_ref(struct k_fat *f,const struct k_fat_ref *reference,const vo
   const unsigned char *entry=f->root+reference->slot*32u;
   if (entry[11]&1) return done(f,K_EROFS);
   if (size>K_FAT_REPLACE_MAX || r32(entry+28)>K_FAT_REPLACE_MAX) return done(f,K_ERANGE);
-  return done(f,journal_replace(f,reference->slot,entry,data,(uint32_t)size,0,false));
+  return done(f,journal_replace(f,reference->slot,entry,data,(uint32_t)size,0,false,verify,staging_fault));
 }
+
+int k_fat_replace_ref(struct k_fat *f,const struct k_fat_ref *reference,const void *data,size_t size) {
+  return k_fat_replace_ref_with_status(f,reference,data,size,false,NULL);
+}
+
 
 int k_fat_publish_new(struct k_fat *f,const char *name,const void *data,size_t size) {
   int error=lock_write(f);
@@ -1275,7 +1390,7 @@ int k_fat_publish_new(struct k_fat *f,const char *name,const void *data,size_t s
     error=create_empty_root(f,index,key);
     return done(f,error ? failed(f,K_EUNCERTAIN):K_OK);
   }
-  return done(f,journal_replace(f,index,key,data,(uint32_t)size,0,false));
+  return done(f,journal_replace(f,index,key,data,(uint32_t)size,0,false,false,NULL));
 }
 
 int k_fat_replace(struct k_fat *f,const char *name,const void *data,size_t size) {
@@ -1286,7 +1401,7 @@ int k_fat_replace(struct k_fat *f,const char *name,const void *data,size_t size)
   unsigned index;
   error=replace_target(f,name,key,&index);
   if (error) return done(f,error);
-  if (f->journal_version) return done(f,journal_replace(f,index,key,data,(uint32_t)size,0,false));
+  if (f->journal_version) return done(f,journal_replace(f,index,key,data,(uint32_t)size,0,false,false,NULL));
   unsigned char *entry=f->root+index*32;
   bool creating=!active(entry);
   uint16_t previous=creating ? 0:r16(entry+26), previous_link=0;
@@ -1427,7 +1542,7 @@ int k_fat_replace_commit(struct k_fat_replace_stream *stream) {
   }
   if (!error) {
     f->redo.stream_crc = ~stream->crc;
-    error = journal_finish(f, &f->redo);
+    error = journal_finish(f, &f->redo, false, NULL);
   }
   detach_stream(stream);
   return done(f, error);
@@ -1457,7 +1572,7 @@ int k_fat_unlink(struct k_fat *f,const char *name) {
   int e=lock_write(f);if (e) return e;
   unsigned i;e=find(f,name,&i);if (!e) e=shrink(f,i,0,true);return done(f,e);
 }
-int k_fat_unlink_prepared(struct k_fat *f,const char *name) {
+int k_fat_unlink_prepared_with_verify(struct k_fat *f,const char *name,bool verify) {
   int error=lock_write(f);
   if (error) return error;
   if (f->journal_version!=2) return done(f,K_EROFS);
@@ -1467,9 +1582,12 @@ int k_fat_unlink_prepared(struct k_fat *f,const char *name) {
   const unsigned char *entry=f->root+32u*index;
   if (entry[11]&1) return done(f,K_EROFS);
   if (r32(entry+28)>k_fat_replace_limit(f)) return done(f,K_ERANGE);
-  return done(f,journal_replace(f,index,NULL,NULL,0,0,true));
+  return done(f,journal_replace(f,index,NULL,NULL,0,0,true,verify,NULL));
 }
-int k_fat_rename_prepared(struct k_fat *f,const char *source,const char *target) {
+int k_fat_unlink_prepared(struct k_fat *f,const char *name) {
+  return k_fat_unlink_prepared_with_verify(f,name,false);
+}
+int k_fat_rename_prepared_with_verify(struct k_fat *f,const char *source,const char *target,bool verify) {
   int error=lock_write(f);
   if (error) return error;
   if (f->journal_version!=2) return done(f,K_EROFS);
@@ -1485,10 +1603,13 @@ int k_fat_rename_prepared(struct k_fat *f,const char *source,const char *target)
   error=fat_name83(target,record->after);
   if (error) return done(f,error);
   if (!journal_record_valid(f,record)) return done(f,K_EIO);
-  return done(f,journal_finish(f,record));
+  return done(f,journal_finish(f,record,verify,NULL));
 }
-int k_fat_attrs_set_prepared(struct k_fat *f,const struct k_fat_ref *reference,
-                             uint32_t mask,uint32_t value) {
+int k_fat_rename_prepared(struct k_fat *f,const char *source,const char *target) {
+  return k_fat_rename_prepared_with_verify(f,source,target,false);
+}
+int k_fat_attrs_set_prepared_with_verify(struct k_fat *f,const struct k_fat_ref *reference,
+                                         uint32_t mask,uint32_t value,bool verify) {
   int error=lock_write(f);
   if (error) return error;
   if (f->journal_version!=2) return done(f,K_EROFS);
@@ -1501,10 +1622,14 @@ int k_fat_attrs_set_prepared(struct k_fat *f,const struct k_fat_ref *reference,
   struct replace_record *record=journal_new_record(f,index,JOURNAL_ATTRIBUTES);
   record->after[11]=attributes;
   if (!journal_record_valid(f,record)) return done(f,K_EIO);
-  return done(f,journal_finish(f,record));
+  return done(f,journal_finish(f,record,verify,NULL));
 }
-int k_fat_times_set_prepared(struct k_fat *f,const struct k_fat_ref *reference,
-                            const struct k_fat_time stamps[3]) {
+int k_fat_attrs_set_prepared(struct k_fat *f,const struct k_fat_ref *reference,
+                             uint32_t mask,uint32_t value) {
+  return k_fat_attrs_set_prepared_with_verify(f,reference,mask,value,false);
+}
+int k_fat_times_set_prepared_with_verify(struct k_fat *f,const struct k_fat_ref *reference,
+                                         const struct k_fat_time stamps[3],bool verify) {
   int error=lock_write(f);
   if (error) return error;
   if (f->journal_version!=2) return done(f,K_EROFS);
@@ -1520,15 +1645,18 @@ int k_fat_times_set_prepared(struct k_fat *f,const struct k_fat_ref *reference,
     }
     uint16_t date,time;
     uint8_t fraction;
-    error=encode_time(&stamps[i],&date,&time,&fraction);
-    if (error) return done(f,error);
+    if (!bsd_fat_time_encode(&stamps[i],&date,&time,&fraction)) return done(f,K_ERANGE);
     w16(record->after+date_offset[i],date);
     if (i<2) w16(record->after+date_offset[i]-2,time);
     if (!i) record->after[13]=fraction;
   }
   if (!memcmp(record->before,record->after,32)) return done(f,K_OK);
   if (!journal_record_valid(f,record)) return done(f,K_EIO);
-  return done(f,journal_finish(f,record));
+  return done(f,journal_finish(f,record,verify,NULL));
+}
+int k_fat_times_set_prepared(struct k_fat *f,const struct k_fat_ref *reference,
+                             const struct k_fat_time stamps[3]) {
+  return k_fat_times_set_prepared_with_verify(f,reference,stamps,false);
 }
 int k_fat_flush(struct k_fat *f) {
   int e=lock_write(f);if (e) return e;return done(f,sync_disk(f));
@@ -1559,8 +1687,8 @@ int k_fat_dir_lookup(struct k_fat *f,const char *name,uint16_t *directory) {
   return done(f,K_OK);
 }
 
-int k_fat_dir_next(struct k_fat *f,uint64_t generation,uint16_t directory,uint32_t *cursor,
-                   enum k_fat_dir_mode mode,struct k_fat_dirent *out) {
+int k_fat_dir_next_entry(struct k_fat *f,uint64_t generation,uint16_t directory,uint32_t *cursor,
+                         enum k_fat_dir_mode mode,struct k_fat_dirent *out,unsigned char raw[32]) {
   int e=lock(f);if (e) return e;
   if (directory) {
     if (!f->dir_cache || directory>f->root_entries) return done(f,K_EINVAL);
@@ -1587,10 +1715,16 @@ int k_fat_dir_next(struct k_fat *f,uint64_t generation,uint16_t directory,uint32
     memcpy(out->short_key,entry,sizeof(out->short_key));
     if (out->short_key[0]==5) out->short_key[0]=0xe5;
     out->name_bytes=fat_format_name83(entry,out->name);
+    if (raw) memcpy(raw,entry,32);
     return done(f,K_OK);
   }
   *cursor=limit;
   return done(f,K_ENOENT);
+}
+
+int k_fat_dir_next(struct k_fat *f,uint64_t generation,uint16_t directory,uint32_t *cursor,
+                   enum k_fat_dir_mode mode,struct k_fat_dirent *out) {
+  return k_fat_dir_next_entry(f,generation,directory,cursor,mode,out,NULL);
 }
 
 static unsigned volume_label(const unsigned char *source,char out[K_FAT_LABEL_BYTES]) {
@@ -1612,7 +1746,20 @@ int k_fat_volume_info(struct k_fat *f,struct k_fat_volume_info *out) {
     .total_bytes=(uint64_t)f->total*512u,
     .free_bytes=(uint64_t)(available*f->spc)*512u,
     .data_bytes=(uint64_t)(f->clusters*f->spc)*512u,
+    .mount_generation=f->mount_generation,
+    .sectors_per_cluster=f->spc,
+    .cluster_count=f->clusters,
+    .free_clusters=available,
+    .media_descriptor=f->fat[0],
+    .reserved_sectors=f->fat_sector,
+    .fat_copies=f->copies,
+    .root_entries=f->root_entries,
+    .sectors_per_fat=f->fat_sectors,
+    .first_root_sector=f->root_sector,
+    .first_data_sector=f->data_sector,
+    .boot_id_valid=f->boot_id_valid,
   };
+  if (out->boot_id_valid) memcpy(out->boot_id,f->boot_id,sizeof(out->boot_id));
   for (unsigned i=0;i<f->root_entries;++i) {
     const unsigned char *entry=f->root+i*32u;
     if (!entry[0]) break;

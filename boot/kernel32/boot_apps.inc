@@ -2,9 +2,9 @@
 /* K3AV in the Advanced partition describes the populated FAT16 prefix.
  * Leave the complete volume in the filesystem of the outer image. */
 .set APP_META, 0x6200
-.set APP_RAM, 0x44000
-.set APP_HEADER_LBA, 352
-/* End at 0x94000 at most. Check the actual BIOS memory range before reading. */
+.set APP_RAM, K32_ADMISSION_END
+.set APP_HEADER_LBA, K32_FALLBACK_LBA + 32
+/* Check the actual BIOS memory range before reading the prefix. */
 .set APP_PREFIX_LIMIT, 640
 
 load_boot_apps:

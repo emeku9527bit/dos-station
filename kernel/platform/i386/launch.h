@@ -35,7 +35,8 @@ int k32_elftrust_digest(const char *path, uint8_t digest[K_SHA256_BYTES]);
 int k32_stage_com(struct k_pmm *, const struct k_hal *, struct k_fat *, const char *name,
                   struct k_elf_file *);
 void k32_release_com(struct k_pmm *, const struct k_elf_file *);
-int k32_launch_com(const char *path, const char *tail, size_t tail_size, struct k32_launch_result *);
+int k32_launch_com(const char *path, const char *tail, size_t tail_size,
+                   const char *floppy_path, struct k32_launch_result *);
 #endif
 /* Initialize the launcher and mount B:. A missing disk reports K_ENODEV. */
 int k32_volume_init(struct k_pmm *,const struct k_hal *,struct k_block *);

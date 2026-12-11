@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 K32_FALLBACK := $(BUILD)/kernel32-e820
-K32_SECTORS := 288
-K32_MEMORY_END := 0x44000
+K32_SECTORS := 352
+K32_MEMORY_END := 0x4f000
 
 K32_CFLAGS := $(COMMON_CFLAGS) $(SOFT_FLOAT) -std=c11 -fno-pie -fno-pic \
 	-ffunction-sections -fdata-sections -Ikernel/portable/include -Ikernel/core/src
@@ -19,15 +19,16 @@ K32_RELEASE_SRC := $(K32_CONSUMER_SRC) third_party/tinf/tinflate.c kernel/platfo
 	$(addprefix kernel/platform/i386/,pit.c pmm_boot.c pmm_plan.c vm32.c paging_boot.c \
 		user_boot.c user_protocol.c fpu.c native32.c ahci.c ac97.c mmio.c launch.c shell.c \
 		shell_parse.c shell_serial.c console.c ps2_keyboard.c vbe.c dos16.c dos_mz.c elftrust.c) \
-	$(addprefix kernel/portable/src/,image.c dynamic_image.c block.c fat16.c framebuffer.c sha256.c) \
+	$(addprefix kernel/portable/src/,image.c dynamic_image.c block.c dos_mcb.c fat16.c framebuffer.c sha256.c) \
 	kernel/portable/native32/startup.c sdk/native32/libc/udiv64.c \
-	$(addprefix third_party/picolibc/string/,memcpy.c memcmp.c strcmp.c strcpy.c)
+	$(addprefix third_party/picolibc/string/,memcpy.c memmove.c memcmp.c strcmp.c strcpy.c)
 K32_ENTRY_SRC := $(addprefix kernel/platform/i386/,consumer_entry.S exception_entry.S)
 K32_RELEASE_ASM := $(K32_ENTRY_SRC) $(addprefix kernel/platform/i386/,user_entry.S user_fixture.S)
 K32_RELEASE_OBJECTS := $(addprefix $(K32_BUILD)/,$(K32_RELEASE_SRC:.c=.o) $(K32_RELEASE_ASM:.S=.o))
 K32_FALLBACK_OBJECTS := $(addprefix $(K32_FALLBACK)/,$(K32_CONSUMER_SRC:.c=.o) $(K32_ENTRY_SRC:.S=.o))
 
 $(K32_BUILD)/third_party/tinf/tinflate.o: K32_CFLAGS += -DNDEBUG -Wno-sign-compare
+$(K32_BUILD)/kernel/platform/i386/dos16.o $(K32_BUILD)/kernel/portable/src/fat16.o: K32_CFLAGS += -Oz
 
 $(K32_BUILD)/%.o: %.c Makefile mk/kernel32.mk $(SDK_BUILD)/bsd32-v2-wire.h $(SDK_BUILD)/bsd32-syscalls.h
 	@mkdir -p "$(@D)"

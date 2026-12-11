@@ -108,6 +108,12 @@ enum k32_shell_error k32_shell_parse(struct bsd_command_line *line, struct k32_s
         }
 #ifdef K32_DOS16
         if (kind == SHELL_DOS) {
+            const char *floppy = after_prefix(token, "/FLOPPY:");
+            if (floppy) {
+                if (out->dos_floppy || !path_ok(floppy, ".IMA")) return SHELL_SYNTAX;
+                out->dos_floppy = floppy;
+                continue;
+            }
             if (!path_ok(token, ".COM")) return SHELL_SYNTAX;
             out->dos_tail_size = cursor.end - word.tail;
             if (out->dos_tail_size > K32_DOS_TAIL_MAX) return SHELL_LIMIT;

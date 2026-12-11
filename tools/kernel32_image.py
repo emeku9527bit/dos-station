@@ -14,22 +14,28 @@ MANIFEST_OFFSET = IMAGE_BYTES - 2 * SECTOR
 MAGIC = b'ELFDOS32'
 VERSION = 1
 HEADER = struct.Struct('<8sHH')
-LOAD_SECTORS = (32, 37, 44, 52, 128, 160, 192, 224, 256, 288)
-# The partitioned release loader uses these relative LBAs.
-FALLBACK_OFFSET = 320 * SECTOR
-APP_HEADER = 352 * SECTOR
-APP_DATA = APP_HEADER + SECTOR
+LOAD_SECTORS = (32, 37, 44, 52, 128, 160, 192, 224, 256, 288, 352)
+FALLBACK_SECTORS = 32
 APP_SECTORS = 4480
 APP_PREFIX_LIMIT = 640  # boot/kernel32/boot_apps.inc
 APP_RAW_LIMIT = 512
 APP_DESCRIPTOR = struct.Struct('<4sII')
 COMPRESSED_PREFIX = struct.Struct('<4sII')
 COMPRESSED_MAGIC = b'K3Z1'
-FALLBACK = ('i386-fallback', 'i386', 'freestanding-raw', FALLBACK_OFFSET)
 BOOT_COMPONENTS = (
     ('stage1', 'i8088', 'bios-boot-sector', 0),
     ('stage2', 'i386', 'bios-real-mode', SECTOR),
 )
+
+
+def fallback_offset(sectors):
+    # Match the relative LBAs in stage2.S and retain the older release layouts.
+    aligned_lba = (9 + sectors + 31) // 32 * 32
+    return max(320, aligned_lba) * SECTOR
+
+
+def fallback_component(offset):
+    return ('i386-fallback', 'i386', 'freestanding-raw', offset)
 
 
 def components(sectors):
@@ -59,15 +65,17 @@ def encode(profile, sectors, parts, apps=None):
                       ensure_ascii=True, separators=(',', ':'), sort_keys=True).encode('ascii')
 
 
-def unpack_apps(image):
-    magic, prefix, total = APP_DESCRIPTOR.unpack_from(image, APP_HEADER)
+def unpack_apps(image, sectors):
+    header = fallback_offset(sectors) + FALLBACK_SECTORS * SECTOR
+    start = header + SECTOR
+    magic, prefix, total = APP_DESCRIPTOR.unpack_from(image, header)
     if (magic != b'K3AV' or not 1 <= prefix <= APP_PREFIX_LIMIT or total != APP_SECTORS or
-            any(image[APP_HEADER + APP_DESCRIPTOR.size:APP_DATA])):
+            any(image[header + APP_DESCRIPTOR.size:start])):
         raise ValueError('invalid Native32 application descriptor')
-    end = APP_DATA + prefix * SECTOR
+    end = start + prefix * SECTOR
     if any(image[end:MANIFEST_OFFSET]):
         raise ValueError('nonzero padding after the application prefix')
-    data = image[APP_DATA:end]
+    data = image[start:end]
     if data.startswith(COMPRESSED_MAGIC):
         _, plain_size, stored_size = COMPRESSED_PREFIX.unpack_from(data)
         start = COMPRESSED_PREFIX.size
@@ -84,8 +92,8 @@ def unpack_apps(image):
     return data.ljust(total * SECTOR, b'\0'), prefix
 
 
-def inspect_apps(image):
-    data, prefix = unpack_apps(image)
+def inspect_apps(image, sectors):
+    data, prefix = unpack_apps(image, sectors)
     return dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest(), prefix_sectors=prefix)
 
 
@@ -105,10 +113,12 @@ def inspect(image):
     windows = limits(sectors)
     specs = components(sectors)
     apps = description.get('applications')
+    padding_end = MANIFEST_OFFSET
     if apps is not None:
-        specs = (*specs, FALLBACK)
-        windows = (*windows, APP_HEADER - FALLBACK_OFFSET)
-        if apps != inspect_apps(image):
+        padding_end = fallback_offset(sectors)
+        specs = (*specs, fallback_component(padding_end))
+        windows = (*windows, FALLBACK_SECTORS * SECTOR)
+        if apps != inspect_apps(image, sectors):
             raise ValueError('Native32 application prefix differs from its manifest')
     if not profile or not isinstance(parts, list) or len(parts) != len(specs):
         raise ValueError('invalid manifest component list')
@@ -121,7 +131,7 @@ def inspect(image):
             raise ValueError(f'{name} exceeds its reserved disk range')
         if entry != record(spec, image[offset:offset + size]) or any(image[offset + size:offset + limit]):
             raise ValueError(f'{name} does not match the manifest')
-    if any(image[9 * SECTOR + sectors * SECTOR:FALLBACK_OFFSET if apps else MANIFEST_OFFSET]):
+    if any(image[9 * SECTOR + sectors * SECTOR:padding_end]):
         raise ValueError('nonzero unallocated disk range')
     if encode(profile, sectors, parts, apps) != payload:
         raise ValueError('noncanonical component manifest')
@@ -141,11 +151,14 @@ def build(directory, sectors, applications=None, fallback=None, output=None):
         parts.append(record(spec, data))
     apps = None
     if applications is not None:
+        fallback_start = fallback_offset(sectors)
+        header = fallback_start + FALLBACK_SECTORS * SECTOR
+        app_start = header + SECTOR
         data = applications.read_bytes()
         size = len(data.rstrip(b'\0'))
         prefix = (size + SECTOR - 1) // SECTOR
         kernel = fallback.read_bytes()
-        if len(data) != APP_SECTORS * SECTOR or not 0 < len(kernel) <= APP_HEADER - FALLBACK_OFFSET:
+        if len(data) != APP_SECTORS * SECTOR or not 0 < len(kernel) <= header - fallback_start:
             raise ValueError('invalid release kernel or application volume size')
         stored = data[:prefix * SECTOR]
         if prefix > APP_RAW_LIMIT:
@@ -156,11 +169,11 @@ def build(directory, sectors, applications=None, fallback=None, output=None):
                 prefix = (len(stored) + SECTOR - 1) // SECTOR
         if not 1 <= prefix <= APP_PREFIX_LIMIT:
             raise ValueError('application payload exceeds its reserved BIOS range')
-        image[FALLBACK_OFFSET:FALLBACK_OFFSET + len(kernel)] = kernel
-        parts.append(record(FALLBACK, kernel))
-        APP_DESCRIPTOR.pack_into(image, APP_HEADER, b'K3AV', prefix, APP_SECTORS)
-        image[APP_DATA:APP_DATA + len(stored)] = stored
-        apps = inspect_apps(image)
+        image[fallback_start:fallback_start + len(kernel)] = kernel
+        parts.append(record(fallback_component(fallback_start), kernel))
+        APP_DESCRIPTOR.pack_into(image, header, b'K3AV', prefix, APP_SECTORS)
+        image[app_start:app_start + len(stored)] = stored
+        apps = inspect_apps(image, sectors)
     payload = encode(directory.name, sectors, parts, apps)
     if len(payload) > IMAGE_BYTES - MANIFEST_OFFSET - HEADER.size:
         raise ValueError('manifest exceeds its reserved disk range')

@@ -131,8 +131,8 @@ def data_disk(directory, output, extras):
 
 
 def application_volume(boot):
-    inspect(boot)
-    return unpack_apps(boot)[0]
+    description = inspect(boot)
+    return unpack_apps(boot, description['bios_kernel_sectors'])[0]
 
 
 def read_application_volume(disk, temporary):

@@ -299,23 +299,36 @@ void k32_release_com(struct k_pmm *pmm, const struct k_elf_file *file)
     release(pmm, file->allocation, pages_for(file->size));
 }
 
-int k32_launch_com(const char *path, const char *tail, size_t tail_size, struct k32_launch_result *result)
+static bool dos_root_path(const char *path)
 {
-    if (!result || !path || (path[0] != 'B' && path[0] != 'b') || path[1] != ':' || path[2] != '\\')
+    return path && (path[0] == 'B' || path[0] == 'b') && path[1] == ':' && path[2] == '\\';
+}
+
+int k32_launch_com(const char *path, const char *tail, size_t tail_size,
+                   const char *floppy_path, struct k32_launch_result *result)
+{
+    if (!result || !dos_root_path(path) || (floppy_path && !dos_root_path(floppy_path)))
         return K_EINVAL;
     if (launching || k32_user_active()) return K_EBUSY;
     if (!volume) return K_ENODEV;
     *result = (struct k32_launch_result){0};
     const uint32_t before = memory->available;
-    struct k_elf_file file = {0};
+    struct k_elf_file file = {0}, floppy = {0};
+    const struct launch_source source = {.fat = volume, .pmm = memory, .platform = hal};
     launching = true;
     int error = k32_stage_com(memory, hal, volume, path + 3, &file);
+    if (!error && floppy_path) {
+        error = stage_snapshot(&source, floppy_path + 3, NULL, K32_DOS_FLOPPY_BYTES, &floppy);
+        if (!error && floppy.size != K32_DOS_FLOPPY_BYTES) error = K_EINVAL;
+    }
     if (!error) {
         struct k32_com_request request = {.bytes = file.data, .size = file.size, .tail = tail,
                                           .tail_size = tail_size, .budget = 64, .volume = volume};
+        if (floppy.data) request.floppy = hal->phys_to_virt(floppy.allocation);
         error = k32_run_com(memory, hal, &request, result);
-        k32_release_com(memory, &file);
     }
+    if (floppy.data) release_file((void *)&source, &floppy);
+    if (file.data) k32_release_com(memory, &file);
     if (memory->available != before || k32_hal_elf_vm()->elf_pages) __builtin_trap();
     launching = false;
     return error;

@@ -9,6 +9,7 @@
 #ifdef K32_RELEASE_MEDIA
 #include <bsd/storage.h>
 #include "../../../third_party/tinf/tinf.h"
+extern unsigned char __stack_top[];
 static struct k_block boot_disk;
 
 struct k_block *k32_boot_disk(void)
@@ -30,7 +31,7 @@ static int prepare_boot_disk(struct k_pmm *pmm)
     int error = k_pages_alloc(pmm, pages, &address);
     if (error) return error;
     unsigned char *data = (void *)(uintptr_t)address;
-    const uint32_t *staged = (const void *)0x44000;
+    const uint32_t *staged = (const void *)__stack_top;
     size_t copied = prefix;
     if (staged[0] == 0x315a334bu) { /* K3Z1, raw DEFLATE */
         const unsigned raw = staged[1], compressed = staged[2];

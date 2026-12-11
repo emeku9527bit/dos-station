@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 #include "../../core/src/shared_consumer.h"
 #include "boot_info.h"
+#ifdef K32_DOS16
+#include "dos16.h"
+#endif
 #ifdef K32_PAGING
 #include "vm32.h"
 #endif
@@ -208,6 +211,9 @@ void kernel32_main(void) {
   k_log(&hal, "K32 boundary last sector and extended BSS OK\n");
 #endif
   if ((uintptr_t)__heap_start%16 || __heap_end-__heap_start!=4096) fail(3);
+#ifdef K32_DOS16
+  k32_dos16_probe_bios_devices();
+#endif
 #ifdef K32_PMM
   int status = k32_pmm_acceptance(&state, &hal);
   if (status) fail((uint32_t)-status);

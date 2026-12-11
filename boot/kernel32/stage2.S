@@ -17,16 +17,31 @@
 .endif
 /* Transfers stay below the stack in the admitted E820 interval.
  * Every BIOS request fits inside one aligned DMA segment. */
-.if K32_LOAD_SECTORS != 32 && K32_LOAD_SECTORS != 37 && K32_LOAD_SECTORS != 44 && K32_LOAD_SECTORS != 52 && K32_LOAD_SECTORS != 128 && K32_LOAD_SECTORS != 160 && K32_LOAD_SECTORS != 192 && K32_LOAD_SECTORS != 224 && K32_LOAD_SECTORS != 256 && K32_LOAD_SECTORS != 288
+.if K32_LOAD_SECTORS != 32 && K32_LOAD_SECTORS != 37 && K32_LOAD_SECTORS != 44 && K32_LOAD_SECTORS != 52 && K32_LOAD_SECTORS != 128 && K32_LOAD_SECTORS != 160 && K32_LOAD_SECTORS != 192 && K32_LOAD_SECTORS != 224 && K32_LOAD_SECTORS != 256 && K32_LOAD_SECTORS != 288 && K32_LOAD_SECTORS != 352
 .error "unsupported K32 stage2 sector count"
 .endif
-.if (K32_LOAD_SECTORS >= 192 && K32_ADMISSION_END != 0x44000) || (K32_LOAD_SECTORS < 192 && K32_ADMISSION_END != 0x34000)
+.if K32_LOAD_SECTORS == 352
+.set K32_PROFILE_END, 0x4f000
+.elseif K32_LOAD_SECTORS >= 192
+.set K32_PROFILE_END, 0x44000
+.else
+.set K32_PROFILE_END, 0x34000
+.endif
+.if K32_ADMISSION_END != K32_PROFILE_END
 .error "stage2 E820 interval differs from loader profile"
 .endif
 .set K32_LOAD_END, 0x10000 + K32_LOAD_SECTORS * 512
 .set K32_STACK_BASE, K32_ADMISSION_END - 0x4000
 .if K32_LOAD_END > K32_STACK_BASE
 .error "K32 disk read outside the validated destination"
+.endif
+.ifdef K32_RELEASE_MEDIA
+/* Keep the fallback at LBA 320 or the next aligned block after the kernel.
+ * The release image builder uses the same layout. */
+.set K32_FALLBACK_LBA, (9 + K32_LOAD_SECTORS + 31) & ~31
+.if K32_FALLBACK_LBA < 320
+.set K32_FALLBACK_LBA, 320
+.endif
 .endif
 _start:
  movb %dl, drive
@@ -45,7 +60,7 @@ _start:
  xorl %ecx,%eax
  testl $0x40000,%eax
  jnz 1f
- movw $320,relative_lba
+ movw $K32_FALLBACK_LBA,relative_lba
  movw $32,kernel_sectors
  movl $0x34000,admission_end
  movb $0,app_profile

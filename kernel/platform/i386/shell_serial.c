@@ -15,7 +15,7 @@ enum {
     FCR_FIFO_14 = 0xc1, FCR_RESET_RX = 2, FCR_RESET_TX = 4,
     LSR_RX_READY = 1, LSR_RX_ERROR = 0x1e, LSR_TX_READY = 0x20,
     MCR_DTR_RTS = 3, MCR_OUT2 = 8,
-    RX_CAPACITY = 256, RX_STEPS = 64, TX_POLLS = 10000,
+    RX_CAPACITY = 256, RX_STEPS = 64, TX_POLLS = 100000,
 };
 
 /* The interrupt gate clears IF. Foreground and Native32 syscall TX also
@@ -176,7 +176,10 @@ void k32_serial_write(const char *bytes, size_t length)
 {
     static bool after_cr;
     for (size_t i = 0; i < length; ++i) {
-        if (bytes[i] == '\n' && !after_cr && !put('\r')) return;
+        if (bytes[i] == '\n' && !after_cr) {
+            if (!put('\r')) return;
+            after_cr = true;
+        }
         if (!put((uint8_t)bytes[i])) return;
         after_cr = bytes[i] == '\r';
     }

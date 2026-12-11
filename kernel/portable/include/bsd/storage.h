@@ -2,11 +2,13 @@
 #ifndef BSD_STORAGE_H
 #define BSD_STORAGE_H
 #include <bsd/kernel.h>
+#include <bsd/fat_time.h>
 #define K_EIO (-5)
 #define K_ENODEV (-19)
 #define K_ENOSPC (-28)
 #define K_EEXIST (-17)
 #define K_EROFS (-30)
+#define K_ENOTEMPTY (-39)
 #define K_ESTALE (-116)
 #define K_EUNCERTAIN (-117)
 #define K_EJOURNAL (-118)
@@ -24,6 +26,8 @@
 #define K_FAT_JOURNAL_GEOMETRY 10u
 #define K_FAT_MAX_SECTORS 256u
 #define K_FAT_LABEL_BYTES 11u
+#define K_FAT_FS_TYPE_BYTES 8u
+#define K_FAT_BOOT_ID_BYTES (4u + K_FAT_LABEL_BYTES + K_FAT_FS_TYPE_BYTES)
 #define K_BLOCK_MAX 128u
 #define K_FAT_ROOT_MAX 512u
 struct k_block {
@@ -214,6 +218,9 @@ struct k_fat {
   uint32_t boot_crc;
   uint64_t mount_generation,directory_generation;
   unsigned char boot_label[K_FAT_LABEL_BYTES];
+  /* Raw FAT16 extended BPB fields from a boot sector with signature 29h. */
+  unsigned char boot_id[K_FAT_BOOT_ID_BYTES];
+  bool boot_id_valid;
   uint32_t slot_generation[K_FAT_ROOT_MAX];
   unsigned char fat[K_FAT_MAX_SECTORS*512u],root[16384],seen[8192],scratch[512];
   union {
@@ -235,14 +242,15 @@ struct k_fat_dirent {
 };
 enum k_fat_dir_mode { K_FAT_DIR_NATIVE, K_FAT_DIR_DOS, K_FAT_DIR_LABEL };
 struct k_fat_volume_info {
-  uint64_t total_bytes,free_bytes,data_bytes;
+  uint64_t total_bytes,free_bytes,data_bytes,mount_generation;
+  uint32_t first_root_sector,first_data_sector;
+  uint16_t sectors_per_cluster,cluster_count,free_clusters;
+  uint16_t reserved_sectors,root_entries,sectors_per_fat;
+  uint8_t media_descriptor,fat_copies;
   unsigned label_bytes;
   char label[K_FAT_LABEL_BYTES];
-};
-struct k_fat_time {
-  int64_t seconds;
-  uint32_t nanoseconds;
-  bool valid;
+  unsigned char boot_id[K_FAT_BOOT_ID_BYTES];
+  bool boot_id_valid;
 };
 struct k_fat_info {
   uint64_t size,allocated,generation;
@@ -253,6 +261,9 @@ struct k_fat_info {
 /* Initialize the volume workspace once at a stable address. Mount and
  * unmount retain its generation history across changes of medium. */
 int k_fat_mount(struct k_fat *,struct k_block *);
+/* DOS-003/FS-003: atomic serial update on a writable BSDJRNL2 volume.
+ * The expected serial and mount generation are rechecked under its lock. */
+int k_fat_set_serial(struct k_fat *,uint64_t generation,uint32_t expected,uint32_t serial);
 /* Mount only a writable BSDJRNL2 volume. Ordinary FAT16 is refused. */
 int k_fat_mount_journal2(struct k_fat *,struct k_block *);
 /* The caller retains this cache separately from the redo workspace until unmount. */
@@ -261,6 +272,7 @@ int k_fat_mount_journal2_dirs(struct k_fat *,struct k_block *,struct k_fat_direc
 int k_fat_mount_readonly_dirs(struct k_fat *,struct k_block *);
 int k_fat_create(struct k_fat *,const char *);
 int k_fat_create_prepared(struct k_fat *,const char *,uint8_t attributes,struct k_fat_ref *);
+int k_fat_create_prepared_with_verify(struct k_fat *,const char *,uint8_t attributes,struct k_fat_ref *,bool verify);
 int k_fat_read(struct k_fat *,const char *,uint32_t,void *,size_t,size_t *);
 int k_fat_read_ref(struct k_fat *,const struct k_fat_ref *,uint32_t,void *,size_t,size_t *);
 int k_fat_reader_open(struct k_fat *,const char *,struct k_fat_reader *);
@@ -273,12 +285,17 @@ int k_fat_replace(struct k_fat *,const char *,const void *,size_t);
 int k_fat_publish_new(struct k_fat *,const char *,const void *,size_t);
 /* Replace an existing file on BSDJRNL2, retaining its reference. */
 int k_fat_replace_ref(struct k_fat *,const struct k_fat_ref *,const void *,size_t);
+/* Report a staging I/O fault before any attempt to publish the redo anchor. */
+int k_fat_replace_ref_with_status(struct k_fat *,const struct k_fat_ref *,const void *,size_t,
+                                  bool verify,bool *staging_fault);
 size_t k_fat_replace_limit(const struct k_fat *);
 int k_fat_write(struct k_fat *,const char *,uint32_t,const void *,size_t);
 int k_fat_truncate(struct k_fat *,const char *,uint32_t);
 int k_fat_unlink(struct k_fat *,const char *);
 int k_fat_unlink_prepared(struct k_fat *,const char *);
+int k_fat_unlink_prepared_with_verify(struct k_fat *,const char *,bool verify);
 int k_fat_rename_prepared(struct k_fat *,const char *,const char *);
+int k_fat_rename_prepared_with_verify(struct k_fat *,const char *,const char *,bool verify);
 int k_fat_flush(struct k_fat *);
 int k_fat_unmount(struct k_fat *);
 int k_fat_stat(struct k_fat *,const char *,uint32_t *);
@@ -287,16 +304,22 @@ int k_fat_stat_info(struct k_fat *,const char *,struct k_fat_info *);
 int k_fat_stat_ref(struct k_fat *,const struct k_fat_ref *,struct k_fat_info *);
 struct k_fat_time k_fat_time_from_dos(uint16_t date,uint16_t time);
 int k_fat_attrs_set_prepared(struct k_fat *,const struct k_fat_ref *,uint32_t mask,uint32_t value);
+int k_fat_attrs_set_prepared_with_verify(struct k_fat *,const struct k_fat_ref *,uint32_t mask,uint32_t value,bool verify);
 /* Ordered creation, modification and access times. Invalid entries must be zero. */
 int k_fat_times_set_prepared(struct k_fat *,const struct k_fat_ref *,const struct k_fat_time[3]);
+int k_fat_times_set_prepared_with_verify(struct k_fat *,const struct k_fat_ref *,const struct k_fat_time[3],bool verify);
 int k_fat_list_size(struct k_fat *,uint32_t,char[13],uint32_t *);
 int k_fat_stat_open(struct k_fat *,const char *,uint32_t *,bool);
 int k_fat_list(struct k_fat *,uint32_t,char[13]);
 /* A directory ID is zero for the root or the first-level directory's root slot plus one. */
 int k_fat_dir_lookup(struct k_fat *,const char *,uint16_t *directory);
 int k_fat_mkdir_root(struct k_fat *,const char *);
+int k_fat_mkdir_root_with_verify(struct k_fat *,const char *,bool verify);
 int k_fat_rmdir_root(struct k_fat *,const char *);
+int k_fat_rmdir_root_with_verify(struct k_fat *,const char *,bool verify);
 int k_fat_dir_next(struct k_fat *,uint64_t generation,uint16_t directory,uint32_t *cursor,
                    enum k_fat_dir_mode,struct k_fat_dirent *);
+int k_fat_dir_next_entry(struct k_fat *,uint64_t generation,uint16_t directory,uint32_t *cursor,
+                         enum k_fat_dir_mode,struct k_fat_dirent *,unsigned char entry[32]);
 int k_fat_volume_info(struct k_fat *,struct k_fat_volume_info *);
 #endif

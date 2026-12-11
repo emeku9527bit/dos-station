@@ -60,13 +60,18 @@ int k32_console_read(void)
     return value;
 }
 
+int k32_console_peek(void)
+{
+    if (buffered != K32_SERIAL_EMPTY) return buffered;
+    int value = read_input();
+    if (value != K32_SERIAL_DISABLED) buffered = value;
+    return value;
+}
+
 int k32_console_input_state(void)
 {
-    if (buffered != K32_SERIAL_EMPTY) return 0;
-    int value = read_input();
-    if (value == K32_SERIAL_EMPTY || value == K32_SERIAL_DISABLED) return value;
-    buffered = value;
-    return 0;
+    int value = k32_console_peek();
+    return value == K32_SERIAL_EMPTY || value == K32_SERIAL_DISABLED ? value : 0;
 }
 
 bool k32_console_reset_input(void)

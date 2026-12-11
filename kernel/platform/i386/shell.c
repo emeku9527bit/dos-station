@@ -360,6 +360,7 @@ static void dispatch(struct last_run *last, struct k_pmm *pmm, const struct k_ha
         k_log(&console, trust_help);
 #ifdef K32_DOS16
         k_log(&console,"DOS B:\\NAME.COM [command tail]\n");
+        k_log(&console,"DOS /FLOPPY:B:\\IMAGE.IMA B:\\NAME.COM [command tail]\n");
 #endif
 #if K32_OHCI_TEST == 7
         k_log(&console,"RUN also accepts C:\\NAME.ELF on the read-only USB volume.\n"
@@ -384,7 +385,8 @@ static void dispatch(struct last_run *last, struct k_pmm *pmm, const struct k_ha
 #ifdef K32_DOS16
     case SHELL_DOS: {
         struct last_run dos = {.valid = true};
-        int setup = k32_launch_com(command.argv[0], command.dos_tail, command.dos_tail_size, &dos.result);
+        int setup = k32_launch_com(command.argv[0], command.dos_tail, command.dos_tail_size,
+                                  command.dos_floppy, &dos.result);
         if (setup) error("DOS preparation error=", setup);
         else {
             k_log(&console,"\n");

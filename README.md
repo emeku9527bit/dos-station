@@ -128,7 +128,15 @@ leading separator, to the DOS PSP. On exit the console prints `EXIT status=`
 with the program's exit code and returns to `B:\>`. Use `RUN B:\DESKTOP.ELF`
 to open Desktop again. Pass the same build settings to `make audit` to
 audit the customized ISO. `make test` also boots a fixture ISO on QEMU
-`486` and `qemu32` and runs `HELLO.COM` from its built-in B: volume.
+`486` and `qemu32`, runs `HELLO.COM` from its built-in B: volume, and
+checks redirected input shared across DOS EXEC children on an AHCI disk.
+
+The monitor provides DOS conventional-memory calls, one synchronous COM EXEC
+child at a time, CP437 filename handling, and DOS file handles and FCBs on B:.
+For absolute sector I/O through INT 25h and INT 26h, use
+`DOS /FLOPPY:B:\DISK.IMA B:\GAME.COM` with a raw 180 KiB diskette image
+on B:. The command mounts a private copy as A: for the program and its
+EXEC child. Sector writes stay in memory for that launch.
 
 ## DOS MZ games
 

@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 ENTRY(_kernel_entry)
 PROVIDE(__kernel_load_sectors = 32);
-PROVIDE(__bios_admission_end = __kernel_load_sectors >= 192 ? 0x44000 : 0x34000);
+__profile_end = __kernel_load_sectors == 352 ? 0x4f000 :
+                __kernel_load_sectors >= 192 ? 0x44000 : 0x34000;
+PROVIDE(__bios_admission_end = __profile_end);
 PHDRS { code PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); }
 SECTIONS {
   . = 0x10000;
@@ -20,9 +22,9 @@ SECTIONS {
   __file_end = SIZEOF(.k32_boundary) ? ADDR(.k32_boundary) + SIZEOF(.k32_boundary) : __data_end;
   . = __file_end;
   /* This is also the stage2 CHS read envelope. BSS is cleared after entry. */
-  ASSERT(__kernel_load_sectors == 32 || __kernel_load_sectors == 37 || __kernel_load_sectors == 44 || __kernel_load_sectors == 52 || __kernel_load_sectors == 128 || __kernel_load_sectors == 160 || __kernel_load_sectors == 192 || __kernel_load_sectors == 224 || __kernel_load_sectors == 256 || __kernel_load_sectors == 288,
+  ASSERT(__kernel_load_sectors == 32 || __kernel_load_sectors == 37 || __kernel_load_sectors == 44 || __kernel_load_sectors == 52 || __kernel_load_sectors == 128 || __kernel_load_sectors == 160 || __kernel_load_sectors == 192 || __kernel_load_sectors == 224 || __kernel_load_sectors == 256 || __kernel_load_sectors == 288 || __kernel_load_sectors == 352,
          "Kernel32 unknown loader profile")
-  ASSERT(__bios_admission_end == (__kernel_load_sectors >= 192 ? 0x44000 : 0x34000),
+  ASSERT(__bios_admission_end == __profile_end,
          "Kernel32 E820 admission differs from loader profile")
   ASSERT(__file_end <= __kernel_load_end,
          "Kernel32 file exceeds BIOS load window")

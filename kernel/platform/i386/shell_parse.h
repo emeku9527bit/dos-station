@@ -32,6 +32,7 @@ struct k32_shell_command {
 #ifdef K32_DOS16
     char dos_tail[K32_DOS_TAIL_MAX];
     size_t dos_tail_size;
+    const char *dos_floppy;
 #endif
 };
 
