@@ -302,6 +302,8 @@ int k_fat_stat(struct k_fat *,const char *,uint32_t *);
 int k_fat_stat_open_ref(struct k_fat *,const char *,uint32_t *,bool writing,struct k_fat_ref *);
 int k_fat_stat_info(struct k_fat *,const char *,struct k_fat_info *);
 int k_fat_stat_ref(struct k_fat *,const struct k_fat_ref *,struct k_fat_info *);
+/* Copy the DOS key and metadata from the same live directory entry under the mount lock. */
+int k_fat_stat_ref_named(struct k_fat *,const struct k_fat_ref *,struct k_fat_info *,unsigned char key[11]);
 struct k_fat_time k_fat_time_from_dos(uint16_t date,uint16_t time);
 int k_fat_attrs_set_prepared(struct k_fat *,const struct k_fat_ref *,uint32_t mask,uint32_t value);
 int k_fat_attrs_set_prepared_with_verify(struct k_fat *,const struct k_fat_ref *,uint32_t mask,uint32_t value,bool verify);

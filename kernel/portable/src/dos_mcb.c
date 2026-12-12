@@ -126,16 +126,7 @@ int bsd_dos_mcb_resize(struct bsd_dos_mcb_arena *arena, uint16_t segment,
     bool next = index + 1 < arena->count && !arena->blocks[index + 1].owned;
     uint32_t limit = next ? end_of(&arena->blocks[index + 1]) : end_of(&block);
     uint16_t capacity = (uint16_t)(limit - segment);
-    if (!index && paragraphs < 16) {
-        *largest = capacity;
-        return BSD_DOS_MCB_NO_MEMORY;
-    }
-    if (paragraphs > capacity) {
-        if (next) {
-            arena->blocks[index].paragraphs = capacity;
-            remove_at(arena, index + 1);
-            *changed = true;
-        }
+    if ((!index && paragraphs < 16) || paragraphs > capacity) {
         *largest = capacity;
         return BSD_DOS_MCB_NO_MEMORY;
     }

@@ -129,10 +129,13 @@ with the program's exit code and returns to `B:\>`. Use `RUN B:\DESKTOP.ELF`
 to open Desktop again. Pass the same build settings to `make audit` to
 audit the customized ISO. `make test` also boots a fixture ISO on QEMU
 `486` and `qemu32`, runs `HELLO.COM` from its built-in B: volume, and
-checks redirected input shared across DOS EXEC children on an AHCI disk.
+checks redirected input shared across DOS EXEC children and edited CON
+input across an INT 23h callback.
 
 The monitor provides DOS conventional-memory calls, one synchronous COM EXEC
-child at a time, CP437 filename handling, and DOS file handles and FCBs on B:.
+child at a time, JFTs with up to 128 handle slots per PSP, and DOS file handles
+and FCBs on B:. DOS programs can query CP437 tables and live DOS file and
+drive records. CON supports buffered line editing and raw or cooked handle input.
 For absolute sector I/O through INT 25h and INT 26h, use
 `DOS /FLOPPY:B:\DISK.IMA B:\GAME.COM` with a raw 180 KiB diskette image
 on B:. The command mounts a private copy as A: for the program and its

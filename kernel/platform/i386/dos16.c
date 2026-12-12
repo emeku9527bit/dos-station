@@ -35,7 +35,7 @@ struct vm86_frame {
 _Static_assert(sizeof(struct vm86_frame) == 92, "virtual-8086 frame");
 
 #ifdef K32_DOS16
-enum { DOS_READ_ONLY, DOS_WRITE_ONLY, DOS_READ_WRITE };
+enum { DOS_READ_ONLY, DOS_WRITE_ONLY, DOS_READ_WRITE, DOS_READ_PRESERVE_ACCESS_DATE = 4 };
 enum { ZERO = 0x40 };
 enum { PSP_HEADER_PARAGRAPHS = 16 };
 enum { DOS_OPEN_ACCESS = 0x0f, DOS_OPEN_SHARE = 0x70, DOS_OPEN_NO_INHERIT = 0x80 };
@@ -43,29 +43,35 @@ enum { DOS_FILE_FAT, DOS_FILE_CONSOLE, DOS_FILE_NULL, DOS_FILE_PRINTER, DOS_FILE
 enum { DOS_FCB_RECORD_BYTES = 37, DOS_FCB_EXTENDED_HEADER = 7, DOS_FCB_PRIVATE_OFFSET = 24 };
 enum { DOS_STDIN = 0, DOS_STDOUT = 1, DOS_STDERR = 2,
        DOS_CONSOLE_INPUT_INFO = 0x0081, DOS_CONSOLE_OUTPUT_INFO = 0x0082,
-       DOS_NAMED_CONSOLE_INFO = 0x80d3,
+       DOS_NAMED_CONSOLE_INFO = 0x8093, DOS_CON_RAW = 0x20, DOS_CON_NO_EOF = 0x40,
+       DOS_CON_MODE = DOS_CON_RAW | DOS_CON_NO_EOF, DOS_CON_BOOT = 1,
        DOS_NULL_INFO = 0x80c4, DOS_PRINTER_INFO = 0x80e0, DOS_AUX_INFO = 0x80e0, DOS_LOCAL_B_INFO = 1, DOS_FILE_NOT_WRITTEN = 0x0040 };
 enum { DOS_FAIL_IF_PRESENT, DOS_OPEN_EXISTING, DOS_TRUNCATE_EXISTING, DOS_CREATE_MISSING = 0x10 };
 enum { DOS_SHARING_VIOLATION = 32 };
 enum { DOS_MESSAGE_SLOTS = 5, DOS_MESSAGE_FILE_SLOTS = 4, DOS_MESSAGE_FILE_SEGMENT = 1 };
 enum { CHILD_ENV_SEGMENT = CHILD_SEGMENT + SEGMENT_BYTES / 16,
        PSP_ENV_SEGMENT = 0x2c, EXEC_ENV_LIMIT = 4096 };
+/* Duplicated JFT bindings share a description. Keep the independent
+ * 126-description pool and its public byte IDs at their existing size. */
 enum { JFT_SEGMENT = CHILD_ENV_SEGMENT + 2 * K_PAGE_SIZE / 16,
-       DOS_JFT_MAX = 65, DOS_FILE_SLOTS = DOS_JFT_MAX - DOS_FIRST_FILE + DOS_STDERR + 1 };
+       DOS_JFT_MAX = 128, DOS_FILE_SLOTS = 63 };
 enum { SFT_SEGMENT = JFT_SEGMENT + K_PAGE_SIZE / 16,
        SFT_ROWS = DOS_FIRST_FILE + 2 * DOS_FILE_SLOTS, SFT_PAGES = 2 };
+_Static_assert(SFT_ROWS <= 0xff && DOS_JFT_MAX <= 0xff, "reserve FFh for a closed JFT slot");
 enum { RESIDENT_STACK_SEGMENT = SFT_SEGMENT + SFT_PAGES * K_PAGE_SIZE / 16,
        RESIDENT_STACK_SP = K_PAGE_SIZE - 6, RESIDENT_VECTOR = 0x60, RESIDENT_EXIT = 0x0300 };
+enum { NLS_SEGMENT = RESIDENT_STACK_SEGMENT + K_PAGE_SIZE / 16 };
 
 /* The public projection follows the Classic16 stride and field offsets. */
 struct dos_sft_row {
     uint16_t references, mode;
     uint8_t attributes;
     uint16_t device_info;
-    uint8_t legacy[6];
+    uint32_t dpb;
+    uint16_t first_cluster;
     uint16_t time, date;
     uint32_t size, position;
-    uint8_t reserved[34];
+    uint8_t reserved[7], name[11], tail[16];
 } __attribute__((packed));
 
 struct dos_block_header {
@@ -90,6 +96,24 @@ struct dos_dpb {
 _Static_assert(sizeof(struct dos_dpb) == 33 && offsetof(struct dos_dpb, next) == 25,
                "DOS drive parameter block layout");
 
+struct dos_cds {
+    char path[3 + DOS_PATH_BYTES];
+    uint16_t flags;
+    uint32_t dpb;
+    uint16_t directory, redirector[2], root_offset;
+    uint8_t reserved[7];
+} __attribute__((packed));
+_Static_assert(sizeof(struct dos_cds) == 88 && offsetof(struct dos_cds, dpb) == 69,
+               "DOS current directory structure layout");
+
+enum { DOS_CDS_COUNT = 2, DOS_CDS_LOCAL = 0x4000 };
+
+/* Classic16's default CP437 filename ranges and terminators. */
+static const uint8_t cp437_filename[24] = {
+    22, 0, 1, 33, 255, 0, 127, 127, 2, 14,
+    '.', '"', '/', '\\', '[', ']', ':', '|', '<', '>', '+', '=', ';', ','
+};
+
 struct dos_sft {
     uint32_t next;
     uint16_t count;
@@ -100,12 +124,46 @@ struct dos_sft {
     /* AH=52h points at first_dpb, following the current guest's first MCB. */
     uint16_t first_mcb;
     uint32_t first_dpb, first_sft;
+    uint32_t clock_device, console_device;
+    uint16_t sector_bytes;
+    uint32_t buffer_info, first_cds, fcb_sft;
+    uint16_t keep_fcb;
+    uint8_t block_units, cds_count;
     uint8_t selected_jft[DOS_JFT_MAX];
     uint8_t media_descriptor;
+    uint16_t dbcs_length, dbcs_end;
+    uint8_t filename[sizeof(cp437_filename)];
+    struct dos_cds cds[DOS_CDS_COUNT];
 } __attribute__((packed));
 _Static_assert(sizeof(struct dos_sft_row) == 59, "DOS SFT row stride");
+_Static_assert(offsetof(struct dos_sft_row, dpb) == 7 && offsetof(struct dos_sft_row, name) == 32,
+               "DOS SFT drive pointer and short name");
 _Static_assert(offsetof(struct dos_sft, rows) == 6 && sizeof(struct dos_sft) <= SFT_PAGES * K_PAGE_SIZE,
                "DOS SFT header and page extent");
+_Static_assert(offsetof(struct dos_sft, first_cds) - offsetof(struct dos_sft, first_dpb) == 22 &&
+               offsetof(struct dos_sft, cds_count) - offsetof(struct dos_sft, first_dpb) == 33,
+               "DOS list of lists drive fields");
+
+/* Case conversion and collation share this read-only table page. */
+extern const uint8_t k32_dos_country_case[12];
+struct dos_nls_tables {
+    uint16_t lower_length;
+    uint8_t lower[256];
+    uint16_t collate_length;
+    uint8_t collate[256];
+    uint8_t case_callback[sizeof(k32_dos_country_case)];
+    uint16_t upper_length;
+    uint8_t upper[sizeof(cp437_upper)];
+};
+_Static_assert(offsetof(struct dos_nls_tables, collate) == 0x104 &&
+               sizeof(struct dos_nls_tables) <= K_PAGE_SIZE, "VM86 CP437 callback layout");
+
+struct dos_country_reply {
+    uint8_t selector;
+    uint16_t length, country, page;
+    uint8_t info[34];
+} __attribute__((packed));
+_Static_assert(sizeof(struct dos_country_reply) == 41, "DOS extended country record");
 
 enum { DOS_DTA_SIGNATURE = 0xbd16, DOS_DTA_END = UINT16_MAX, DOS_DTA_DRIVE_B = 1 };
 
@@ -128,16 +186,19 @@ struct exec_environment {
 struct dos_file {
     struct k_fat_ref reference;
     uint32_t position, size, fcb_generation;
-    unsigned references;
-    uint16_t fcb_owner, fcb_creator;
-    uint8_t access, kind, sharing;
-    bool written, no_inherit;
+    uint16_t references, fcb_owner, fcb_creator;
+    uint8_t access, kind, sharing, console_mode;
+    bool written : 1, no_inherit : 1, preserve_access_date : 1;
+};
+/* Two JFTs and a transient DUP2 reference. FCBs own separate descriptions. */
+_Static_assert(2 * DOS_JFT_MAX + 1 <= UINT16_MAX, "DOS handle reference count");
+
+enum { DOS_CON_TEXT_MAX = 254 };
+struct dos_console_line {
+    unsigned char bytes[DOS_CON_TEXT_MAX + 2];
+    uint16_t used, next, end;
 };
 
-#ifdef K32_FAT16_JOURNAL
-/* The foreground monitor services one DOS call at a time. */
-static unsigned char dos_file_stage[K_FAT_REPLACE_MAX];
-#endif
 #endif
 
 struct dos_process {
@@ -158,6 +219,11 @@ struct dos_process {
     uint16_t break_handler;
     bool break_active;
     struct vm86_frame break_caller;
+    /* One suspended INT 23h per PSP. FFh retires a replaced binding. */
+    uint8_t break_length, break_line[DOS_CON_TEXT_MAX];
+    uint32_t stdin_revision, line_revision;
+    uint16_t line_owner;
+    uint8_t line_length;
     uint16_t critical_handler;
     uint16_t resident_handler;
     uint64_t mcb_physical;
@@ -195,14 +261,21 @@ static struct {
     uint32_t root, *table;
     uint64_t sft_physical;
     struct dos_sft *sft;
+    uint64_t nls_physical;
+    struct dos_nls_tables *nls;
     struct dos_process child, *selected_psp;
     uint8_t memory_strategy;
+    bool dbcs_interim;
+    uint16_t country;
     unsigned resident_pages;
     bool resident_active;
     struct vm86_frame parent_frame;
     struct k32_fp_context parent_fp;
     struct dos_file standard_input, standard_output, files[2 * DOS_FILE_SLOTS];
+    struct dos_console_line *cooked;
+    uint16_t raw_used;
     char cwd[13];
+    uint16_t cwd_cluster;
     struct bsd_dos_lock_table locks;
 #endif
 } vm86;
@@ -407,6 +480,102 @@ static void dos_success(struct k32_frame *frame, uint16_t value)
     frame->eflags &= ~CARRY;
 }
 
+static bool dos_admit_sft(void);
+static bool dos_admit_nls(void);
+
+static void dos_dbcs(struct vm86_frame *guest)
+{
+    struct k32_frame *frame = &guest->outer.core;
+    switch ((uint8_t)frame->eax) {
+    case 0:
+        if (!dos_admit_sft()) {
+            set_byte(&frame->eax, 0xff);
+            break;
+        }
+        set_word(&guest->ds, SFT_SEGMENT);
+        set_word(&frame->esi, offsetof(struct dos_sft, dbcs_end));
+        break;
+    case 1:
+        vm86.dbcs_interim = (frame->edx & 1u) != 0;
+        break;
+    case 2:
+        set_byte(&frame->edx, vm86.dbcs_interim);
+        break;
+    default:
+        set_byte(&frame->eax, 0xff);
+        break;
+    }
+}
+
+static bool dos_country_supported(uint16_t country)
+{
+    return country == 1 || country == 44;
+}
+
+/* AH=38h returns just the 34-byte info field. AX=6501h includes
+   the seven-byte prefix and reports only the bytes actually copied. */
+static void dos_country_info(struct vm86_frame *guest, bool extended)
+{
+    struct k32_frame *frame = &guest->outer.core;
+    const uint16_t bx = (uint16_t)frame->ebx, dx = (uint16_t)frame->edx;
+    const uint8_t selector = (uint8_t)frame->eax;
+    uint16_t country;
+    if (extended) {
+        if ((uint16_t)frame->ecx < 5) return dos_error(frame, 1);
+        if (bx != UINT16_MAX && bx != 437) return dos_error(frame, 2);
+        country = dx == UINT16_MAX ? vm86.country : dx;
+    } else {
+        country = selector == 0xff ? bx : selector == 0 ? vm86.country : selector;
+    }
+    if (!dos_country_supported(country)) return dos_error(frame, 2);
+    if (!extended && dx == UINT16_MAX) {
+        vm86.country = country;
+    } else {
+        const bool uk = country == 44;
+        struct dos_country_reply reply = {
+            .selector = 1, .country = country, .page = 437,
+            .info = {[0] = uk, [2] = uk ? 0x9c : '$', [7] = ',', [9] = '.',
+                     [11] = uk ? '-' : '/', [13] = ':', [16] = 2, [22] = ','},
+        };
+        size_t size = extended ? sizeof(reply) : sizeof(reply.info);
+        if (extended && (uint16_t)frame->ecx < size) size = (uint16_t)frame->ecx;
+        size_t limit;
+        unsigned char *dest = extended ? dos_bytes(guest->es, (uint16_t)frame->edi, &limit) :
+                                         dos_bytes(guest->ds, dx, &limit);
+        if (limit < size) return dos_error(frame, 5);
+        if (!dos_admit_nls()) return dos_error(frame, 8);
+        const uint16_t callback[] = {offsetof(struct dos_nls_tables, case_callback), NLS_SEGMENT};
+        memcpy(reply.info + 18, callback, sizeof(callback));
+        reply.length = size - 3;
+        memcpy(dest, extended ? (const void *)&reply : reply.info, size);
+        if (extended) set_word(&frame->ecx, size);
+    }
+    if (!extended) set_word(&frame->ebx, country);
+    frame->eflags &= ~CARRY;
+}
+
+static void dos_nls_table(struct vm86_frame *guest, uint16_t segment, uint16_t offset)
+{
+    struct k32_frame *frame = &guest->outer.core;
+    const uint16_t page = (uint16_t)frame->ebx, country = (uint16_t)frame->edx;
+    const uint16_t pointer[] = {offset, segment};
+    const size_t size = 1 + sizeof(pointer);
+    if ((uint16_t)frame->ecx < size) return dos_error(frame, 1);
+    if ((page != UINT16_MAX && page != 437) ||
+        (country != UINT16_MAX && !dos_country_supported(country)))
+        return dos_error(frame, 2);
+
+    size_t limit;
+    unsigned char *record = dos_bytes(guest->es, (uint16_t)frame->edi, &limit);
+    if (limit < size) return dos_error(frame, 5);
+    if (!(segment == NLS_SEGMENT ? dos_admit_nls() : dos_admit_sft())) return dos_error(frame, 8);
+
+    record[0] = (uint8_t)frame->eax;
+    memcpy(record + 1, pointer, sizeof(pointer));
+    set_word(&frame->ecx, size);
+    frame->eflags &= ~CARRY;
+}
+
 static uint8_t dos_upper(uint8_t byte)
 {
     return byte >= 0x80 ? cp437_upper[byte - 0x80] : bsd_dos_short_upper(byte);
@@ -417,6 +586,18 @@ static void dos_nls(struct vm86_frame *guest)
     struct k32_frame *frame = &guest->outer.core;
     uint8_t selector = (uint8_t)frame->eax;
     switch (selector) {
+    case 1:
+        return dos_country_info(guest, true);
+    case 2: case 4:
+        return dos_nls_table(guest, NLS_SEGMENT, offsetof(struct dos_nls_tables, upper_length));
+    case 3:
+        return dos_nls_table(guest, NLS_SEGMENT, offsetof(struct dos_nls_tables, lower_length));
+    case 5:
+        return dos_nls_table(guest, SFT_SEGMENT, offsetof(struct dos_sft, filename));
+    case 6:
+        return dos_nls_table(guest, NLS_SEGMENT, offsetof(struct dos_nls_tables, collate_length));
+    case 7:
+        return dos_nls_table(guest, SFT_SEGMENT, offsetof(struct dos_sft, dbcs_length));
     case 0x20: case 0xa0:
         set_byte(&frame->edx, dos_upper((uint8_t)frame->edx));
         break;
@@ -735,7 +916,8 @@ static bool dos_message_address_valid(const struct dos_process *process, unsigne
     return !address || dos_owned_payload(process, (uint32_t)segment * 16 + (uint16_t)address, 1);
 }
 
-/* INT 21h/AH=29h writes only the drive and 8.3 prefix. */
+/* INT 21h/AH=29h writes only the drive and 8.3 prefix.
+ * Kernel16 returns the zero-extended parse status in AX. */
 static bool dos_fcb_delimiter(unsigned char byte)
 {
     if (byte <= ' ') return true;
@@ -814,11 +996,11 @@ static void dos_parse_fcb(struct vm86_frame *guest)
     }
     memcpy(target, fields, sizeof(fields));
     set_word(&frame->esi, si + offset);
-    set_byte(&frame->eax, status);
+    set_word(&frame->eax, status);
     return;
 
 invalid:
-    set_byte(&frame->eax, 0xff);
+    set_word(&frame->eax, 0xff);
 }
 
 static void dos_mux_message_address(struct vm86_frame *guest)
@@ -842,8 +1024,6 @@ static void dos_mux_message_address(struct vm86_frame *guest)
     }
     frame->eflags &= ~CARRY;
 }
-
-static bool dos_admit_sft(void);
 
 static bool dos_multiplex(struct vm86_frame *guest)
 {
@@ -963,6 +1143,7 @@ static void dos_chdir(struct vm86_frame *guest)
     if (size - 3 > sizeof(vm86.cwd) || k_fat_dir_lookup(vm86.volume, canonical + 3, &directory))
         return dos_error(frame, 3);
     memcpy(vm86.cwd, canonical + 3, size - 3);
+    vm86.cwd_cluster = directory;
     dos_success(frame, 0);
 }
 
@@ -1129,9 +1310,9 @@ static uint8_t dos_handle_id(const struct dos_file *file)
 static uint16_t dos_file_device_info(const struct dos_file *file)
 {
     if (file->kind == DOS_FILE_CONSOLE) {
-        if (file == &vm86.standard_input) return DOS_CONSOLE_INPUT_INFO;
-        if (file == &vm86.standard_output) return DOS_CONSOLE_OUTPUT_INFO;
-        return DOS_NAMED_CONSOLE_INFO;
+        uint16_t base = file == &vm86.standard_input ? DOS_CONSOLE_INPUT_INFO :
+                        file == &vm86.standard_output ? DOS_CONSOLE_OUTPUT_INFO : DOS_NAMED_CONSOLE_INFO;
+        return base | (file->console_mode & DOS_CON_MODE);
     }
     if (file->kind == DOS_FILE_NULL) return DOS_NULL_INFO;
     if (file->kind == DOS_FILE_PRINTER) return DOS_PRINTER_INFO;
@@ -1149,34 +1330,60 @@ static void dos_sync_status(void)
 
 static uint8_t dos_file_mode(const struct dos_file *file)
 {
-    return file->access | file->sharing | (file->no_inherit ? DOS_OPEN_NO_INHERIT : 0);
+    uint8_t access = file->preserve_access_date ? DOS_READ_PRESERVE_ACCESS_DATE : file->access;
+    return access | file->sharing | (file->no_inherit ? DOS_OPEN_NO_INHERIT : 0);
 }
 
 static void dos_sync_sft_row(const struct dos_file *file)
 {
+    static const char device_names[][12] = {
+        [DOS_FILE_CONSOLE] = "CON        ",
+        [DOS_FILE_NULL] = "NUL        ",
+        [DOS_FILE_PRINTER] = "PRN        ",
+        [DOS_FILE_AUX] = "AUX        ",
+    };
     struct dos_sft_row *row = &vm86.sft->rows[dos_handle_id(file)];
     if (row->references++ != 0) return;
     row->mode = dos_file_mode(file);
     row->device_info = dos_file_device_info(file);
     row->size = file->size;
     row->position = file->position;
-    if (file->kind != DOS_FILE_FAT) return;
+    if (file->kind != DOS_FILE_FAT) {
+        if (file->kind < sizeof(device_names) / sizeof(device_names[0]))
+            memcpy(row->name, device_names[file->kind], sizeof(row->name));
+        return;
+    }
     struct k_fat_info info;
-    if (!k_fat_stat_ref(vm86.volume, &file->reference, &info)) {
+    row->dpb = UINT32_MAX;
+    if (!k_fat_stat_ref_named(vm86.volume, &file->reference, &info, row->name)) {
+        row->dpb = vm86.sft->first_dpb;
         row->attributes = (uint8_t)info.attributes;
         row->time = info.dos_modified_time;
         row->date = info.dos_modified_date;
     }
 }
 
-static void dos_sync_sft(void)
+static void dos_sync_cds(void)
 {
-    if (!vm86.sft) return;
     if (!dos_b_available()) {
         vm86.sft->first_dpb = UINT32_MAX;
         vm86.sft->media_descriptor = 0;
         memset(&vm86.sft->dpb, 0, sizeof(vm86.sft->dpb));
     }
+    struct dos_cds *b = &vm86.sft->cds[1];
+    const bool online = vm86.sft->first_dpb != UINT32_MAX;
+    vm86.sft->block_units = online;
+    b->flags = online ? DOS_CDS_LOCAL : 0;
+    b->dpb = online ? vm86.sft->first_dpb : 0;
+    b->directory = online ? vm86.cwd_cluster : UINT16_MAX;
+    memset(b->path + 3, 0, DOS_PATH_BYTES);
+    if (online) memcpy(b->path + 3, vm86.cwd, strlen(vm86.cwd) + 1);
+}
+
+static void dos_sync_sft(void)
+{
+    if (!vm86.sft) return;
+    dos_sync_cds();
     dos_sync_status();
     memset(vm86.sft->rows, 0, sizeof(vm86.sft->rows));
     const struct dos_process *owner = vm86.selected_psp;
@@ -1195,32 +1402,82 @@ static void dos_sync_sft(void)
     }
 }
 
+static void *dos_allocate_table(uint16_t segment, unsigned pages, uint64_t *physical)
+{
+    const unsigned first = guest_page(segment);
+    for (unsigned i = 0; i < pages; ++i)
+        if (vm86.table[first + i]) return NULL;
+
+    if (k_pages_alloc(vm86.pmm, pages, physical)) return NULL;
+    void *table = vm86.hal->phys_to_virt(*physical);
+    if (!table) {
+        if (k_pages_free(vm86.pmm, *physical, pages)) __builtin_trap();
+        return NULL;
+    }
+    memset(table, 0, pages * K_PAGE_SIZE);
+    return table;
+}
+
+static void dos_map_table(uint16_t segment, uint64_t physical, unsigned pages, bool visible)
+{
+    const unsigned first = guest_page(segment);
+    for (unsigned i = 0; i < pages; ++i)
+        vm86.table[first + i] = visible ? ((uint32_t)physical + i * K_PAGE_SIZE) | PRESENT | USER : 0;
+}
+
+static bool dos_admit_nls(void)
+{
+    if (vm86.nls) return true;
+    struct dos_nls_tables *table = dos_allocate_table(NLS_SEGMENT, 1, &vm86.nls_physical);
+    if (!table) return false;
+    table->lower_length = sizeof(table->lower);
+    table->collate_length = sizeof(table->collate);
+    table->upper_length = sizeof(table->upper);
+    memcpy(table->upper, cp437_upper, sizeof(table->upper));
+    for (unsigned i = 0; i < sizeof(table->lower); ++i) {
+        table->lower[i] = (uint8_t)i;
+        table->collate[i] = dos_upper((uint8_t)i);
+    }
+    for (unsigned i = 0; i < sizeof(table->collate); ++i)
+        if (table->collate[i] != i) table->lower[table->collate[i]] = (uint8_t)i;
+    memcpy(table->case_callback, k32_dos_country_case, sizeof(table->case_callback));
+    vm86.nls = table;
+    dos_map_table(NLS_SEGMENT, vm86.nls_physical, 1, true);
+    select_directory(vm86.root);
+    return true;
+}
+
+static const struct k_fat *dos_dpb_volume(void);
+static void dos_publish_dpb(const struct k_fat *volume);
+
 static bool dos_admit_sft(void)
 {
     if (vm86.sft) return true;
-    const unsigned first = guest_page(SFT_SEGMENT);
-    for (unsigned i = 0; i < SFT_PAGES; ++i)
-        if (vm86.table[first + i]) return false;
-
-    uint64_t physical;
-    if (k_pages_alloc(vm86.pmm, SFT_PAGES, &physical)) return false;
-    struct dos_sft *table = vm86.hal->phys_to_virt(physical);
-    if (!table) {
-        if (k_pages_free(vm86.pmm, physical, SFT_PAGES)) __builtin_trap();
-        return false;
-    }
-    memset(table, 0, SFT_PAGES * K_PAGE_SIZE);
+    struct dos_sft *table = dos_allocate_table(SFT_SEGMENT, SFT_PAGES, &vm86.sft_physical);
+    if (!table) return false;
     table->next = UINT32_MAX;
     table->count = SFT_ROWS;
     table->block.next = UINT32_MAX;
     table->block.units = 1;
     table->first_dpb = UINT32_MAX;
     table->first_sft = (uint32_t)SFT_SEGMENT << 16;
-    vm86.sft_physical = physical;
+    table->clock_device = table->console_device = table->buffer_info = table->fcb_sft = UINT32_MAX;
+    table->sector_bytes = 512;
+    table->first_cds = (uint32_t)SFT_SEGMENT << 16 | offsetof(struct dos_sft, cds);
+    table->cds_count = DOS_CDS_COUNT;
+    for (unsigned i = 0; i < DOS_CDS_COUNT; ++i) {
+        table->cds[i] = (struct dos_cds){
+            .path = {'A' + i, ':', '\\'}, .directory = UINT16_MAX,
+            .redirector = {UINT16_MAX, UINT16_MAX}, .root_offset = 2
+        };
+    }
+    memcpy(table->filename, cp437_filename, sizeof(table->filename));
     vm86.sft = table;
+    /* INT 2Fh/1216h can be the first public table query. */
+    const struct k_fat *volume = dos_dpb_volume();
+    if (volume) dos_publish_dpb(volume);
     dos_sync_sft();
-    for (unsigned i = 0; i < SFT_PAGES; ++i)
-        vm86.table[first + i] = ((uint32_t)physical + i * K_PAGE_SIZE) | PRESENT | USER;
+    dos_map_table(SFT_SEGMENT, vm86.sft_physical, SFT_PAGES, true);
     select_directory(vm86.root);
     return true;
 }
@@ -1310,6 +1567,11 @@ static void dos_mux_sft(struct vm86_frame *guest)
 static void dos_bind_handle(struct dos_process *process, unsigned handle, struct dos_file *file)
 {
     struct dos_file **entry = &process->handles[handle];
+    /* A close and reopen can reuse both the handle and its file slot. */
+    if (handle == DOS_STDIN && *entry != file) ++process->stdin_revision;
+    if (process->break_active && *entry != file &&
+        handle == (uint16_t)process->break_caller.outer.core.ebx)
+        process->break_length = UINT8_MAX;
     if (file) ++file->references;
     if (*entry) --(*entry)->references;
     *entry = file;
@@ -1357,6 +1619,17 @@ static void dos_publish_size(const struct k_fat_ref *reference, uint32_t size)
 
 static bool dos_share_critical(struct vm86_frame *guest, const char *name);
 
+static unsigned dos_open_error(int error, unsigned exists_error, unsigned io_error)
+{
+    switch (error) {
+    case K_ENOENT: return 2;
+    case K_EEXIST: return exists_error;
+    case K_EINVAL: return 3;
+    case K_ENOSPC: case K_EROFS: case K_ERANGE: return 5;
+    default: return io_error;
+    }
+}
+
 static void dos_open_name(struct vm86_frame *guest, const char *name, uint16_t action,
                           uint16_t mode, uint16_t attributes, bool extended, uint8_t kind)
 {
@@ -1364,23 +1637,37 @@ static void dos_open_name(struct vm86_frame *guest, const char *name, uint16_t a
     if (kind == DOS_FILE_UNAVAILABLE) return dos_error(frame, 2);
     const bool character = kind != DOS_FILE_FAT;
     if (!character && !vm86.volume) return dos_error(frame, 15);
-    uint16_t access = mode & DOS_OPEN_ACCESS;
+    bool preserve_access_date = (mode & DOS_OPEN_ACCESS) == DOS_READ_PRESERVE_ACCESS_DATE;
+    uint16_t access = preserve_access_date ? DOS_READ_ONLY : mode & DOS_OPEN_ACCESS;
     unsigned existing = action & 3;
     bool can_write = character || dos_writable();
-    if (access != DOS_READ_ONLY && !can_write) return dos_error(frame, 5);
+    const bool write_denied = access != DOS_READ_ONLY && !can_write;
+    bool lookup_only = extended && action == DOS_FAIL_IF_PRESENT && !character;
+    bool create_only = extended && action == DOS_CREATE_MISSING && !character;
+    if (write_denied && !lookup_only && !create_only) return dos_error(frame, 5);
 
     struct dos_process *owner = vm86.selected_psp;
-    unsigned handle = dos_free_handle(owner);
-    if (handle == owner->jft_count) return dos_error(frame, 4);
-    struct dos_file *description = dos_free_description();
+    unsigned handle = lookup_only ? owner->jft_count : dos_free_handle(owner);
+    struct dos_file *description = handle < owner->jft_count ? dos_free_description() : NULL;
+    if (lookup_only || (create_only && (!description || write_denied))) {
+        /* Refusing an existing file needs neither a JFT entry nor write access. */
+        uint32_t size;
+        int error = k_fat_stat_open(vm86.volume, name, &size, false);
+        if (!error) return dos_error(frame, 80);
+        if (lookup_only) return dos_error(frame, dos_open_error(error, 80, 30));
+    }
     if (!description) return dos_error(frame, 4);
+    if (write_denied) return dos_error(frame, 5);
 
     bool truncate = existing == DOS_TRUNCATE_EXISTING;
     struct dos_file file = {
         .kind = kind,
+        .console_mode = kind == DOS_FILE_CONSOLE ? DOS_CON_NO_EOF : 0,
         .access = access,
         .sharing = mode & DOS_OPEN_SHARE,
-        .no_inherit = (mode & DOS_OPEN_NO_INHERIT) != 0
+        .no_inherit = (mode & DOS_OPEN_NO_INHERIT) != 0,
+        /* The FAT16 read path already leaves the last-access date alone. */
+        .preserve_access_date = preserve_access_date
     };
     unsigned outcome = 1;
     int error = K_OK;
@@ -1427,13 +1714,9 @@ static void dos_open_name(struct vm86_frame *guest, const char *name, uint16_t a
 #endif
     }
     if (error) {
-        switch (error) {
-        case K_ENOENT: return dos_error(frame, 2);
-        case K_EEXIST: return dos_error(frame, existing == DOS_FAIL_IF_PRESENT ? 80 : 5);
-        case K_EINVAL: return dos_error(frame, 3);
-        case K_ENOSPC: case K_EROFS: case K_ERANGE: return dos_error(frame, 5);
-        default: return dos_error(frame, (!extended && (action & DOS_CREATE_MISSING)) || create || truncate ? 29 : 30);
-        }
+        unsigned exists_error = existing == DOS_FAIL_IF_PRESENT ? 80 : 5;
+        unsigned io_error = (!extended && (action & DOS_CREATE_MISSING)) || create || truncate ? 29 : 30;
+        return dos_error(frame, dos_open_error(error, exists_error, io_error));
     }
     *description = file;
     dos_bind_handle(owner, handle, description);
@@ -1441,10 +1724,11 @@ static void dos_open_name(struct vm86_frame *guest, const char *name, uint16_t a
     dos_success(frame, handle);
 }
 
-static bool dos_open_mode_valid(uint16_t mode)
+static bool dos_open_mode_valid(uint16_t mode, bool extended)
 {
-    return mode <= UINT8_MAX && (mode & DOS_OPEN_ACCESS) <= DOS_READ_WRITE &&
-           (mode & DOS_OPEN_SHARE) <= 0x40u;
+    unsigned access = mode & DOS_OPEN_ACCESS;
+    return mode <= UINT8_MAX && (mode & DOS_OPEN_SHARE) <= 0x40u &&
+           (access <= DOS_READ_WRITE || (extended && access == DOS_READ_PRESERVE_ACCESS_DATE));
 }
 
 static void dos_open(struct vm86_frame *guest, uint16_t action, bool extended)
@@ -1461,9 +1745,9 @@ static void dos_open(struct vm86_frame *guest, uint16_t action, bool extended)
         action = (uint16_t)frame->edx;
         offset = (uint16_t)frame->esi;
         if ((action & ~0x13u) || (action & 3) == 3 ||
-            !dos_open_mode_valid(mode) || (attributes & ~0x27u))
+            !dos_open_mode_valid(mode, true) || (attributes & ~0x27u))
             return dos_error(frame, 87);
-    } else if (!dos_open_mode_valid(mode) || (attributes & ~0x27u)) {
+    } else if (!dos_open_mode_valid(mode, false) || (attributes & ~0x27u)) {
         return dos_error(frame, 5);
     }
     char name[DOS_PATH_BYTES];
@@ -1549,8 +1833,15 @@ static uint16_t dos_fat_file_info(const struct dos_file *file, struct k_fat_info
 
 static void dos_ioctl_handle_info(struct k32_frame *frame, uint8_t mode)
 {
-    const struct dos_file *file = dos_file_for((uint16_t)frame->ebx);
+    struct dos_file *file = dos_file_for((uint16_t)frame->ebx);
     if (!file) return dos_error(frame, 6);
+    if (mode == 1) {
+        if (file->kind != DOS_FILE_CONSOLE) return dos_error(frame, 1);
+        if (frame->edx & 0xff00) return dos_error(frame, 13);
+        /* DUP and EXEC share the description. The guest cannot change device identity. */
+        file->console_mode = frame->edx & DOS_CON_MODE;
+        return dos_success(frame, (uint16_t)frame->eax);
+    }
     bool input_ready = file->kind == DOS_FILE_NULL;
     if (file->kind == DOS_FILE_FAT) {
         struct k_fat_info info;
@@ -1725,22 +2016,90 @@ static size_t dos_read_aux_bytes(unsigned char *data, size_t count, int *stop)
     return used;
 }
 
+enum dos_read_progress { DOS_READ_DONE, DOS_READ_RETRY, DOS_READ_WAIT, DOS_READ_BREAK };
+
+/* A completed line belongs to the terminal. EOF belongs to the description.
+ * Retry the INT after each edited byte so IRQ0 and the watchdog can run. */
+static void dos_read_cooked(struct k32_frame *frame, struct dos_file *file, unsigned char *data,
+                            uint16_t count, enum dos_read_progress *progress)
+{
+    struct dos_console_line *line = vm86.cooked;
+    if (line->next == line->end) {
+        int byte = k32_console_read();
+        if (byte == K32_SERIAL_LOSS || byte == K32_SERIAL_DISABLED) {
+            line->used = 0;
+            return dos_error(frame, byte == K32_SERIAL_LOSS ? DOS_READ_FAULT : 21);
+        }
+        if (byte != '\r') {
+            *progress = byte == K32_SERIAL_EMPTY ? DOS_READ_WAIT : DOS_READ_RETRY;
+            if (byte == 3 && vm86.selected_psp == vm86.process && !vm86.process->break_active) {
+                struct dos_process *owner = vm86.process;
+                owner->break_length = (uint8_t)line->used;
+                memcpy(owner->break_line, line->bytes, line->used);
+                line->used = 0;
+                *progress = DOS_READ_BREAK;
+            } else if (byte == '\b' && line->used) {
+                --line->used;
+                vm86.write("\b \b", 3);
+            } else if ((byte >= ' ' || byte == 0x1a) && line->used < sizeof(line->bytes) - 2) {
+                line->bytes[line->used++] = (uint8_t)byte;
+                vm86.write((const char *)&line->bytes[line->used - 1], 1);
+            }
+            return;
+        }
+        vm86.write("\r\n", 2);
+        line->bytes[line->used++] = '\r';
+        line->bytes[line->used++] = '\n';
+        line->end = line->used;
+        line->used = line->next = 0;
+        if (line->bytes[0] == 0x1a) {
+            data[0] = 0x1a;
+            file->console_mode &= ~DOS_CON_NO_EOF;
+            line->end = 0;
+            return dos_success(frame, 0);
+        }
+    }
+    if (count > line->end - line->next) count = line->end - line->next;
+    memcpy(data, line->bytes + line->next, count);
+    line->next += count;
+    dos_success(frame, count);
+}
+
 static void dos_read_character(struct k32_frame *frame, unsigned char *data, uint16_t count,
-                               uint8_t kind, bool *waiting)
+                               struct dos_file *file, enum dos_read_progress *progress)
 {
     int stop;
-    size_t used = kind == DOS_FILE_AUX ? dos_read_aux_bytes(data, count, &stop) :
-        dos_read_console_bytes(data, count, &stop);
+    size_t used;
+    if (file->kind == DOS_FILE_AUX) {
+        used = dos_read_aux_bytes(data, count, &stop);
+    } else {
+        if (!(file->console_mode & (DOS_CON_BOOT | DOS_CON_NO_EOF))) return dos_success(frame, 0);
+        if (file->console_mode == DOS_CON_NO_EOF)
+            return dos_read_cooked(frame, file, data, count, progress);
+        /* A raw counted read may span multiple UART interrupts. Only the
+         * unchanged, still suspended INT can resume this prefix. */
+        used = vm86.raw_used;
+        if (used > count) return dos_error(frame, 5);
+        used += dos_read_console_bytes(data + used, count - used, &stop);
+        if (stop == K32_SERIAL_EMPTY && (file->console_mode & DOS_CON_RAW)) {
+            vm86.raw_used = (uint16_t)used;
+            *progress = DOS_READ_WAIT;
+            return;
+        }
+        vm86.raw_used = 0;
+    }
     if (!used && stop) {
-        if (stop == K32_SERIAL_EMPTY) *waiting = true;
+        if (stop == K32_SERIAL_EMPTY) *progress = DOS_READ_WAIT;
         else dos_error(frame, stop == K32_SERIAL_LOSS ? DOS_READ_FAULT : 21);
         return;
     }
     dos_success(frame, used);
 }
 
-static uint16_t dos_read_file_bytes(struct dos_file *file, unsigned char *data, uint16_t count,
-                                   size_t *used, bool *critical)
+/* Fetch at the shared position. The caller decides whether to consume
+   the result, since a status poll normally leaves the cursor in place. */
+static uint16_t dos_fetch_file_bytes(const struct dos_file *file, unsigned char *data, uint16_t count,
+                                    size_t *used, bool *critical)
 {
     *used = 0;
     if (dos_locked(&file->reference, file->position, count)) return 33;
@@ -1750,11 +2109,10 @@ static uint16_t dos_read_file_bytes(struct dos_file *file, unsigned char *data, 
         if (critical) *critical = error == K_EIO && mounted && !vm86.volume->mounted;
         return error == K_ESTALE ? 6 : DOS_READ_FAULT;
     }
-    file->position += (uint32_t)*used;
     return 0;
 }
 
-static void dos_read(struct vm86_frame *guest, bool *waiting)
+static void dos_read(struct vm86_frame *guest, enum dos_read_progress *progress)
 {
     struct k32_frame *frame = &guest->outer.core;
     struct dos_file *file = dos_file_for((uint16_t)frame->ebx);
@@ -1767,65 +2125,58 @@ static void dos_read(struct vm86_frame *guest, bool *waiting)
     unsigned char *data = dos_bytes(guest->ds, (uint16_t)frame->edx, &limit);
     if (count > limit) return dos_error(frame, 5);
     if (file->kind == DOS_FILE_CONSOLE || file->kind == DOS_FILE_AUX)
-        return dos_read_character(frame, data, count, file->kind, waiting);
+        return dos_read_character(frame, data, count, file, progress);
     if (file->position >= file->size) return dos_success(frame, 0);
 
     uint32_t remaining = file->size - file->position;
     if (remaining < count) count = (uint16_t)remaining;
     size_t used;
     bool critical = false;
-    const uint16_t error = dos_read_file_bytes(file, data, count, &used, &critical);
+    const uint16_t error = dos_fetch_file_bytes(file, data, count, &used, &critical);
     if (critical && dos_file_critical(guest, data, count, DOS_READ_FAULT)) return;
     if (error) return dos_error(frame, error);
+    file->position += (uint32_t)used;
     dos_success(frame, (uint16_t)used);
 }
 
-static bool dos_input_character(struct k32_frame *frame, uint8_t function)
+enum { DOS_INPUT_EOF = -4 };
+
+static uint16_t dos_take_stdin_byte(int *byte, bool text)
 {
     struct dos_file *input = dos_file_for(DOS_STDIN);
-    if (!input || input->access == DOS_WRITE_ONLY || input->kind == DOS_FILE_PRINTER) {
-        dos_error(frame, input ? 5 : 6);
-        return false;
-    }
+    if (!input) return 6;
+    if (input->access == DOS_WRITE_ONLY || input->kind == DOS_FILE_PRINTER) return 5;
 
-    int byte = K32_SERIAL_EMPTY;
+    *byte = DOS_INPUT_EOF;
     unsigned char data;
     if (input->kind == DOS_FILE_CONSOLE) {
-        byte = k32_console_read();
+        *byte = k32_console_read();
+        if (text && *byte == '\n') *byte = '\r';
     } else if (input->kind == DOS_FILE_AUX) {
         int stop;
-        if (dos_read_aux_bytes(&data, 1, &stop)) byte = data;
-        else byte = stop;
+        if (dos_read_aux_bytes(&data, 1, &stop)) *byte = data;
+        else if (stop == K32_SERIAL_EMPTY) *byte = stop;
+        else return stop == K32_SERIAL_LOSS ? DOS_READ_FAULT : 21;
     } else if (input->kind == DOS_FILE_FAT && input->position < input->size) {
         size_t used;
-        const uint16_t error = dos_read_file_bytes(input, &data, 1, &used, NULL);
-        if (error) {
-            dos_error(frame, error);
-            return false;
+        const uint16_t error = dos_fetch_file_bytes(input, &data, 1, &used, NULL);
+        if (error) return error;
+        if (used) {
+            ++input->position;
+            *byte = data;
         }
-        if (used) byte = data;
     }
+    return 0;
+}
 
-    const bool console = input->kind == DOS_FILE_CONSOLE;
-    const bool auxiliary = input->kind == DOS_FILE_AUX;
-    if ((function != 0x06 || auxiliary) && (byte == K32_SERIAL_DISABLED || byte == K32_SERIAL_LOSS)) {
-        dos_error(frame, byte == K32_SERIAL_LOSS ? DOS_READ_FAULT : 21);
-        return false;
-    }
-    if (function == 0x06) {
-        if (byte < 0) frame->eflags |= ZERO;
-        else frame->eflags &= ~ZERO;
-    } else {
-        if (byte == K32_SERIAL_EMPTY && (console || auxiliary)) return true;
-        if (console && byte == '\n') byte = '\r';
-        if (function == 0x01 && byte >= 0) {
-            const char echo = (char)byte;
-            vm86.write(&echo, 1);
-        }
-        frame->eflags &= ~CARRY;
-    }
+static void dos_direct_read(struct k32_frame *frame)
+{
+    int byte;
+    const uint16_t error = dos_take_stdin_byte(&byte, false);
+    if (error) return dos_error(frame, error);
     set_byte(&frame->eax, byte < 0 ? 0 : (uint8_t)byte);
-    return false;
+    if (byte < 0) frame->eflags |= ZERO;
+    else frame->eflags &= ~ZERO;
 }
 
 static bool dos_file_can_write(const struct dos_file *file)
@@ -1834,6 +2185,8 @@ static bool dos_file_can_write(const struct dos_file *file)
 }
 
 #ifdef K32_FAT16_JOURNAL
+_Static_assert(K_FAT_REPLACE_MAX <= K_PAGE_SIZE, "DOS write staging fits one page");
+
 /* Publish a complete replacement, returning a DOS error or K_ENOSPC. */
 static int dos_replace_bytes(struct dos_file *file, uint32_t position,
                              const unsigned char *data, uint16_t count, bool *critical)
@@ -1855,25 +2208,38 @@ static int dos_replace_bytes(struct dos_file *file, uint32_t position,
     uint32_t last = !count && position < file->size ? file->size : end;
     if (dos_locked(&file->reference, first, last - first)) return 33;
 
+    uint64_t physical;
+    if (k_pages_alloc(vm86.pmm, 1, &physical)) return 8;
+    unsigned char *stage = vm86.hal->phys_to_virt(physical);
+    int error = K_ENOMEM;
+    bool staging_fault = false;
+    if (!stage) goto release;
+
     uint32_t keep = file->size < size ? file->size : size;
     if (keep && (position || count < keep)) {
         size_t used;
-        int error = k_fat_read_ref(vm86.volume, &file->reference, 0, dos_file_stage, keep, &used);
-        if (error || used != keep) return error == K_ESTALE ? 6 : 30;
+        error = k_fat_read_ref(vm86.volume, &file->reference, 0, stage, keep, &used);
+        if (error || used != keep) {
+            error = error == K_ESTALE ? K_ESTALE : DOS_READ_FAULT;
+            goto release;
+        }
     }
-    if (position > keep) memset(dos_file_stage + keep, 0, position - keep);
-    if (count) memcpy(dos_file_stage + position, data, count);
-    bool staging_fault = false;
-    int error = k_fat_replace_ref_with_status(vm86.volume, &file->reference, dos_file_stage,
-                                              size, vm86.verify, &staging_fault);
+    if (position > keep) memset(stage + keep, 0, position - keep);
+    if (count) memcpy(stage + position, data, count);
+    error = k_fat_replace_ref_with_status(vm86.volume, &file->reference, stage,
+                                         size, vm86.verify, &staging_fault);
+release:
+    if (k_pages_free(vm86.pmm, physical, 1)) __builtin_trap();
     if (error) {
         /* Only a pre-publication staging failure can request INT 24h. */
         if (critical) *critical = error == K_EIO && staging_fault && !vm86.volume->mounted;
         switch (error) {
         case K_ESTALE: return 6;
         case K_EROFS: return 5;
+        case K_ENOMEM: return 8;
         case K_ERANGE: return 112;
         case K_ENOSPC: return K_ENOSPC;
+        case DOS_READ_FAULT: return DOS_READ_FAULT;
         default: return DOS_WRITE_FAULT;
         }
     }
@@ -2052,10 +2418,10 @@ static void dos_attributes(struct vm86_frame *guest)
 static void dos_file_time(struct k32_frame *frame)
 {
     uint8_t mode = (uint8_t)frame->eax;
-    if (mode > 1) return dos_error(frame, 1);
+    /* Classic16 checks BX first for timestamps and AL first for locks. */
     struct dos_file *file = dos_file_for((uint16_t)frame->ebx);
     if (!file) return dos_error(frame, 6);
-    if (file->kind != DOS_FILE_FAT) return dos_error(frame, 1);
+    if (mode > 1 || file->kind != DOS_FILE_FAT) return dos_error(frame, 1);
     if (mode && (file->access == DOS_READ_ONLY || !dos_writable())) return dos_error(frame, 5);
 
     struct k_fat_info info;
@@ -2178,13 +2544,20 @@ static void dos_convert_bpb(struct vm86_frame *guest)
     dpb->free_clusters = UINT16_MAX;
 }
 
-static bool dos_fcb_path(const unsigned char fields[11], char path[DOS_PATH_BYTES], uint8_t *kind)
+static bool dos_fcb_path(const unsigned char fields[11], char path[DOS_PATH_BYTES], uint8_t *kind,
+                         uint16_t *name_error)
 {
     char name[13];
     unsigned char key[11];
     size_t path_bytes;
     bsd_dos_format_short_name(fields, name);
-    if (bsd_dos_short_key(name, key, false)) return false;
+    int error = bsd_dos_short_key(name, key, false);
+    if (error) {
+        /* AH=23h updates AH=59h for a malformed component. An empty
+         * stem, unlike a syntax error, returns only the FCB status. */
+        if (name_error && memcmp(fields, "        ", 8)) *name_error = error;
+        return false;
+    }
     for (unsigned i = 0; i < sizeof(key); ++i) {
         if (key[i] != bsd_dos_short_upper(fields[i])) return false;
     }
@@ -2237,11 +2610,9 @@ static struct dos_file *dos_fcb_binding(const unsigned char *record)
 }
 
 /* The same copyable cursor as AH=4Eh/4Fh fits in the unopened FCB. */
-static uint16_t dos_fcb_find(struct vm86_frame *guest, bool first)
+static uint16_t dos_fcb_find(unsigned char *record, unsigned prefix, bool first)
 {
-    unsigned prefix;
-    unsigned char *record = dos_fcb_record(guest, &prefix);
-    if (!record || dos_fcb_binding(record)) return 5;
+    if (dos_fcb_binding(record)) return 5;
     struct dos_process *process = vm86.process;
     unsigned bytes = prefix + 33;
     size_t limit;
@@ -2301,12 +2672,10 @@ static bool dos_fcb_pattern(const unsigned char fields[11], char pattern[13],
 }
 #endif
 
-static unsigned dos_fcb_mutate(struct vm86_frame *guest, bool rename)
+static unsigned dos_fcb_mutate(const unsigned char *record, unsigned prefix, bool rename)
 {
 #ifdef K32_FAT16_JOURNAL
-    unsigned prefix;
-    const unsigned char *record = dos_fcb_record(guest, &prefix);
-    if (!record || !dos_writable() || vm86.cwd[0]) return 5;
+    if (!dos_writable() || vm86.cwd[0]) return 5;
     unsigned attributes = prefix ? record[-1] : 0;
     if (attributes & ~0x27u) return 5;
     char pattern[13], target[13];
@@ -2336,7 +2705,8 @@ static unsigned dos_fcb_mutate(struct vm86_frame *guest, bool rename)
     }
     return error == 18 ? outcome : error;
 #else
-    (void)guest;
+    (void)record;
+    (void)prefix;
     (void)rename;
     return 5;
 #endif
@@ -2403,7 +2773,7 @@ static unsigned dos_fcb_open(unsigned char *record)
     if (dos_fcb_binding(record)) return 5;
     char path[DOS_PATH_BYTES];
     uint8_t kind;
-    if (!dos_fcb_path(record + 1, path, &kind)) return 2;
+    if (!dos_fcb_path(record + 1, path, &kind, NULL)) return 2;
     struct dos_file *description = dos_free_description();
     if (!description || last_fcb_token == UINT32_MAX) return 4;
     struct dos_file file = {
@@ -2442,10 +2812,10 @@ static unsigned dos_fcb_open(unsigned char *record)
     return 0;
 }
 
-static unsigned dos_fcb_close(unsigned char *record)
+static uint8_t dos_fcb_close(unsigned char *record)
 {
     struct dos_file *file = dos_fcb_binding(record);
-    if (!file) return 6;
+    if (!file) return 0xff;
     struct k_fat_info info;
     if (file->kind == DOS_FILE_FAT && dos_b_available() &&
         !k_fat_stat_ref(vm86.volume, &file->reference, &info))
@@ -2455,16 +2825,40 @@ static unsigned dos_fcb_close(unsigned char *record)
     return 0;
 }
 
-static void dos_fcb_lifetime(struct vm86_frame *guest, bool opening)
+/* A rejected FCB has an AL status but no new extended error. Only
+ * report errors from operations that got as far as a valid record. */
+static uint8_t dos_fcb_directory(struct vm86_frame *guest, uint8_t function)
 {
-    unsigned char *record = dos_fcb_record(guest, NULL);
+    unsigned prefix;
+    unsigned char *record = dos_fcb_record(guest, &prefix);
+    if (!record) return 0xff;
+    unsigned error;
+    switch (function) {
+    case 0x10:
+        return dos_fcb_close(record);
+    case 0x11:
+    case 0x12:
+        error = dos_fcb_find(record, prefix, function == 0x11);
+        break;
+    case 0x0f:
 #ifdef K32_FAT16_JOURNAL
-    unsigned error = record ? (opening ? dos_fcb_open(record, false, 0) : dos_fcb_close(record)) : 5;
+    case 0x16:
+        error = dos_fcb_open(record, function == 0x16, prefix ? record[-1] : 0);
 #else
-    unsigned error = record ? (opening ? dos_fcb_open(record) : dos_fcb_close(record)) : 5;
+        error = dos_fcb_open(record);
 #endif
+        break;
+    case 0x13:
+    case 0x17:
+        error = dos_fcb_mutate(record, prefix, function == 0x17);
+        break;
+    default:
+        /* Includes create (16h) on the read-only profile. */
+        error = 5;
+        break;
+    }
     if (error) vm86.process->last_error = error;
-    set_byte(&guest->outer.core.eax, error ? 0xff : 0);
+    return error ? 0xff : 0;
 }
 
 static uint16_t dos_fcb_record_size(const unsigned char *record)
@@ -2514,10 +2908,7 @@ static uint8_t dos_fcb_transfer(struct vm86_frame *guest, uint8_t function)
     unsigned char *record = dos_fcb_record(guest, NULL);
     struct dos_file *file = record ? dos_fcb_binding(record) : NULL;
     struct dos_process *process = vm86.process;
-    if (!file) {
-        process->last_error = record ? 6 : 5;
-        return 0xff;
-    }
+    if (!file) return 0xff;
     uint16_t size = dos_fcb_record_size(record);
     uint32_t number = dos_fcb_sequential(record);
     if (!sequential) {
@@ -2642,7 +3033,8 @@ static void dos_update_fcb_record(struct vm86_frame *guest, bool query_size)
         if (!dos_b_available()) goto invalid;
         uint32_t bytes;
         char path[DOS_PATH_BYTES];
-        if (!dos_fcb_path(record + 1, path, NULL) || k_fat_stat(vm86.volume, path + 3, &bytes))
+        if (!dos_fcb_path(record + 1, path, NULL, &vm86.process->last_error) ||
+            k_fat_stat(vm86.volume, path + 3, &bytes))
             goto invalid;
         number = bytes / size + (bytes % size != 0);
         if (size >= 64 && number > 0xffffffu) goto invalid;
@@ -2881,7 +3273,7 @@ static void resume_parent(struct vm86_frame *guest, uint16_t status, bool exited
         guest->outer.core.eip = termination[0];
 }
 
-enum dos_callback { DOS_CALLBACK_FAULT, DOS_CALLBACK_RESUME, DOS_CALLBACK_EXIT };
+enum dos_callback { DOS_CALLBACK_FAULT, DOS_CALLBACK_RESUME, DOS_CALLBACK_EXIT, DOS_CALLBACK_WAIT };
 enum { DOS_BREAK_EXIT = 0x0100, DOS_BREAK_FRAME_BYTES = 6 };
 
 static uint16_t dos_stay_resident(struct vm86_frame *guest)
@@ -2938,11 +3330,8 @@ static void dos_map_resident(bool present)
     map_guest_pages(vm86.table, CHILD_SEGMENT, physical, vm86.resident_pages, present);
     map_guest_pages(vm86.table, RESIDENT_STACK_SEGMENT,
                     physical + vm86.resident_pages * K_PAGE_SIZE, 1, present);
-    if (vm86.sft) {
-        for (unsigned i = 0; i < SFT_PAGES; ++i)
-            vm86.table[guest_page(SFT_SEGMENT) + i] = present ? 0 :
-                ((uint32_t)vm86.sft_physical + i * K_PAGE_SIZE) | PRESENT | USER;
-    }
+    if (vm86.sft) dos_map_table(SFT_SEGMENT, vm86.sft_physical, SFT_PAGES, !present);
+    if (vm86.nls) dos_map_table(NLS_SEGMENT, vm86.nls_physical, 1, !present);
 }
 
 static bool dos_enter_resident(struct vm86_frame *guest)
@@ -2995,18 +3384,10 @@ static bool dos_finish_resident(struct vm86_frame *guest)
     return true;
 }
 
-static enum dos_callback dos_console_status(struct vm86_frame *guest)
+static enum dos_callback dos_start_break(struct vm86_frame *guest)
 {
     struct dos_process *process = vm86.process;
     struct k32_frame *frame = &guest->outer.core;
-    int byte = k32_console_peek();
-    if (byte == K32_SERIAL_LOSS) (void)k32_console_read();
-    if (byte != 3 || process->break_active || process->critical_active) {
-        set_byte(&frame->eax, byte >= 0 ? 0xff : 0);
-        frame->eip = (uint16_t)(frame->eip + 2);
-        return DOS_CALLBACK_RESUME;
-    }
-    (void)k32_console_read();
     if (!process->break_handler) {
         process->status = DOS_BREAK_EXIT;
         return DOS_CALLBACK_EXIT;
@@ -3033,10 +3414,26 @@ static enum dos_callback dos_console_status(struct vm86_frame *guest)
     return DOS_CALLBACK_RESUME;
 }
 
-static enum dos_callback dos_input_status(struct vm86_frame *guest)
+static enum dos_callback dos_console_status(struct vm86_frame *guest)
+{
+    const struct dos_process *process = vm86.process;
+    struct k32_frame *frame = &guest->outer.core;
+    const int byte = k32_console_peek();
+    if (byte == K32_SERIAL_LOSS) (void)k32_console_read();
+    if (byte == 3 && !process->break_active && !process->critical_active) {
+        (void)k32_console_read();
+        return dos_start_break(guest);
+    }
+    set_byte(&frame->eax, byte >= 0 ? 0xff : 0);
+    frame->eip = (uint16_t)(frame->eip + 2);
+    return DOS_CALLBACK_RESUME;
+}
+
+/* Keep the status path out of the line editor's retry dispatch. */
+static __attribute__((noinline)) enum dos_callback dos_input_status(struct vm86_frame *guest)
 {
     struct k32_frame *frame = &guest->outer.core;
-    const struct dos_file *input = dos_file_for(DOS_STDIN);
+    struct dos_file *input = dos_file_for(DOS_STDIN);
     bool ready = false;
     uint16_t error = 0;
     if (!input) error = 6;
@@ -3045,7 +3442,18 @@ static enum dos_callback dos_input_status(struct vm86_frame *guest)
     else if (input->kind == DOS_FILE_FAT) {
         struct k_fat_info info;
         error = dos_fat_file_info(input, &info);
-        if (!error) ready = input->position < info.size;
+        if (!error && input->position < info.size) {
+            unsigned char byte;
+            size_t used;
+            error = dos_fetch_file_bytes(input, &byte, 1, &used, NULL);
+            ready = !error && used;
+            if (ready && byte == 3 && vm86.selected_psp == vm86.process &&
+                !vm86.process->break_active && !vm86.process->critical_active) {
+                ++input->position;
+                dos_sync_sft();
+                return dos_start_break(guest);
+            }
+        }
     } else if (input->kind == DOS_FILE_AUX) {
         const uint8_t status = dos_aux_status();
         ready = status != 0xff && (aux_line_error || (status & AUX_RX_READY));
@@ -3055,6 +3463,183 @@ static enum dos_callback dos_input_status(struct vm86_frame *guest)
     else set_byte(&frame->eax, ready ? 0xff : 0);
     frame->eip = (uint16_t)(frame->eip + 2);
     return DOS_CALLBACK_RESUME;
+}
+
+enum dos_echo_result { DOS_ECHO_OK, DOS_ECHO_FAILED, DOS_ECHO_CRITICAL };
+
+static enum dos_echo_result dos_echo_input(struct vm86_frame *guest, unsigned char byte)
+{
+    struct k32_frame *frame = &guest->outer.core;
+    struct dos_file *output = dos_file_for(DOS_STDOUT);
+    if (!output) dos_error(frame, 6);
+    else if (!dos_file_can_write(output)) dos_error(frame, 5);
+    else {
+        const bool is_file = output->kind == DOS_FILE_FAT;
+        if (is_file && vm86.process->critical_active) {
+            dos_error(frame, DOS_WRITE_FAILED_AFTER_CRITICAL);
+            return DOS_ECHO_FAILED;
+        }
+        const uint32_t carry = frame->eflags & CARRY;
+        dos_write_bytes(guest, output, &byte, 1);
+        if (is_file && vm86.process->critical_active) return DOS_ECHO_CRITICAL;
+        if (frame->eflags & CARRY) return DOS_ECHO_FAILED;
+        if ((uint16_t)frame->eax != 1) dos_error(frame, 112);
+        else {
+            set_word(&frame->eax, byte);
+            frame->eflags = (frame->eflags & ~CARRY) | carry;
+            return DOS_ECHO_OK;
+        }
+    }
+    return DOS_ECHO_FAILED;
+}
+
+static enum dos_callback dos_finish_input(struct k32_frame *frame, uint16_t error)
+{
+    if (error) dos_error(frame, error);
+    dos_sync_sft();
+    frame->eip = (uint16_t)(frame->eip + 2);
+    return DOS_CALLBACK_RESUME;
+}
+
+static bool dos_flush_console(void)
+{
+    vm86.cooked->used = vm86.cooked->next = vm86.cooked->end = 0;
+    return k32_console_reset_input();
+}
+
+/* AH=0Ah or AX=0C0Ah consumes at most one byte per dispatch.
+   Keeping IP at the INT between bytes bounds the work before IRQ0 can
+   run, even when a record is longer than the caller's buffer. */
+static enum dos_callback dos_buffered_line(struct vm86_frame *guest)
+{
+    struct dos_process *process = vm86.process, *owner = vm86.selected_psp;
+    struct k32_frame *frame = &guest->outer.core;
+    if (process->break_active || process->critical_active)
+        return dos_finish_input(frame, 5);
+
+    uint8_t used = process->line_owner ? process->line_length : 0;
+    const bool changed = process->line_owner && (process->line_owner != owner->segment ||
+                                                process->line_revision != owner->stdin_revision);
+    process->line_owner = 0;
+    if (changed) return dos_finish_input(frame, 6);
+    size_t limit;
+    const uint16_t offset = (uint16_t)frame->edx;
+    unsigned char *buffer = dos_bytes(guest->ds, offset, &limit);
+    const uint32_t linear = (uint32_t)(uint16_t)guest->ds * 16 + offset;
+    if (!limit || !dos_owned_payload(process, linear, 1)) return dos_finish_input(frame, 5);
+    const unsigned capacity = buffer[0];
+    if (capacity && (used >= capacity || limit < capacity + 2 ||
+                     !dos_owned_payload(process, linear, capacity + 2)))
+        return dos_finish_input(frame, 5);
+    if (!capacity && used) return dos_finish_input(frame, 5);
+    const struct dos_file *input = dos_file_for(DOS_STDIN);
+    const bool console = input && input->kind == DOS_FILE_CONSOLE;
+    if (console && (uint16_t)frame->eax == 0x0c0a) {
+        if (input->access == DOS_WRITE_ONLY) return dos_finish_input(frame, 5);
+        if (!dos_flush_console()) return dos_finish_input(frame, 21);
+        set_word(&frame->eax, 0x0a0a);
+    }
+    if (!capacity) return dos_finish_input(frame, 0);
+    if (!input) return dos_finish_input(frame, 6);
+    if (!console && input->kind != DOS_FILE_FAT && input->kind != DOS_FILE_NULL)
+        return dos_finish_input(frame, 1);
+
+    int byte;
+    uint16_t error = dos_take_stdin_byte(&byte, false);
+    if (error) return dos_finish_input(frame, error);
+    if (byte == K32_SERIAL_LOSS) return dos_finish_input(frame, DOS_READ_FAULT);
+    if (byte == K32_SERIAL_DISABLED) return dos_finish_input(frame, 21);
+    const bool end = byte == '\r' || byte == DOS_INPUT_EOF;
+    const bool interrupt = byte == 3 && process == owner;
+    const bool store = !end && !interrupt && used < capacity - 1 &&
+                       (console ? byte >= ' ' : byte != '\n');
+    if (end) {
+        buffer[1] = used;
+        buffer[used + 2] = '\r';
+    } else if (console && byte == '\b' && used) {
+        --used;
+        /* Only CON receives the visual erase sequence. */
+        const struct dos_file *output = dos_file_for(DOS_STDOUT);
+        if (output && output->kind == DOS_FILE_CONSOLE && dos_file_can_write(output))
+            vm86.write("\b \b", 3);
+    } else if (store) buffer[used + 2] = (uint8_t)byte;
+
+    if (store || byte == '\r') {
+        const uint16_t ax = (uint16_t)frame->eax;
+        enum dos_echo_result result = dos_echo_input(guest, (uint8_t)byte);
+        if (result == DOS_ECHO_CRITICAL) return DOS_CALLBACK_RESUME;
+        if (result == DOS_ECHO_FAILED) return dos_finish_input(frame, 0);
+        if (!end) set_word(&frame->eax, ax);
+    }
+    if (end) return dos_finish_input(frame, 0);
+
+    process->line_owner = owner->segment;
+    process->line_revision = owner->stdin_revision;
+    process->line_length = used + store;
+    if (interrupt) {
+        dos_sync_sft();
+        return dos_start_break(guest);
+    }
+    return byte == K32_SERIAL_EMPTY ? DOS_CALLBACK_WAIT : DOS_CALLBACK_RESUME;
+}
+
+static bool dos_print_character(struct vm86_frame *guest);
+
+static enum dos_callback dos_input_service(struct vm86_frame *guest, uint8_t function)
+{
+    if (function == 0x0b) return dos_input_status(guest);
+    const struct dos_process *process = vm86.process;
+    struct k32_frame *frame = &guest->outer.core;
+    if (function == 0x3f) {
+        enum dos_read_progress progress = DOS_READ_DONE;
+        dos_read(guest, &progress);
+        if (progress == DOS_READ_BREAK) return dos_start_break(guest);
+        if (progress == DOS_READ_WAIT) return DOS_CALLBACK_WAIT;
+        if (progress == DOS_READ_RETRY || process->critical_active) return DOS_CALLBACK_RESUME;
+        return dos_finish_input(frame, 0);
+    }
+    if (function == 0x0a || (uint16_t)frame->eax == 0x0c0a) return dos_buffered_line(guest);
+    if (function == 0x0c) {
+        const struct dos_file *input = dos_file_for(DOS_STDIN);
+        if (!input) return dos_finish_input(frame, 6);
+        if (input->access == DOS_WRITE_ONLY) return dos_finish_input(frame, 5);
+        function = (uint8_t)frame->eax;
+        if (input->kind == DOS_FILE_CONSOLE) {
+            if (!dos_flush_console()) return dos_finish_input(frame, 21);
+            /* Reissue only the selected read on an empty queue or IRET.
+               A second flush could discard the key that wakes the caller. */
+            if (function == 1 || function == 7 || function == 8)
+                set_word(&frame->eax, (uint16_t)function << 8 | function);
+        } else if (input->kind != DOS_FILE_FAT && input->kind != DOS_FILE_NULL) {
+            return dos_finish_input(frame, 1);
+        }
+        if (function == 6) {
+            if ((uint8_t)frame->edx == 0xff) dos_direct_read(frame);
+            else if (dos_print_character(guest)) return DOS_CALLBACK_RESUME;
+            return dos_finish_input(frame, 0);
+        }
+        if (function != 1 && function != 7 && function != 8) return dos_finish_input(frame, 0);
+    }
+    int byte;
+    uint16_t error = dos_take_stdin_byte(&byte, function != 0x07);
+    if (!error) {
+        /* Leave the saved IP at INT 21h while the caller is waiting. */
+        if (byte == K32_SERIAL_EMPTY) return DOS_CALLBACK_WAIT;
+        if (byte == K32_SERIAL_LOSS) error = DOS_READ_FAULT;
+        else if (byte == K32_SERIAL_DISABLED) error = 21;
+        else if (function != 0x07 && byte == 3 && vm86.selected_psp == process &&
+                 !process->break_active && !process->critical_active) {
+            dos_sync_sft();
+            return dos_start_break(guest);
+        } else if (function == 0x01 && byte >= 0) {
+            if (dos_echo_input(guest, (uint8_t)byte) == DOS_ECHO_CRITICAL) return DOS_CALLBACK_RESUME;
+        } else if (byte == DOS_INPUT_EOF) {
+            /* Classic16 clears AL and retains the outer AH, including a
+               flush-and-read selector when the file or NUL is empty. */
+            set_byte(&frame->eax, 0);
+        } else set_word(&frame->eax, (uint8_t)byte);
+    }
+    return dos_finish_input(frame, error);
 }
 
 static enum dos_callback dos_return_break(struct vm86_frame *guest, bool iret)
@@ -3084,10 +3669,20 @@ static enum dos_callback dos_return_break(struct vm86_frame *guest, bool iret)
         process->status = DOS_BREAK_EXIT;
         return DOS_CALLBACK_EXIT;
     }
-    return dos_input_status(guest);
+    const uint8_t function = (uint8_t)(guest->outer.core.eax >> 8);
+    if (function == 0x3f) {
+        const struct dos_file *file = dos_file_for((uint16_t)guest->outer.core.ebx);
+        if (process->break_length == UINT8_MAX || !file || file->console_mode != DOS_CON_NO_EOF)
+            return dos_finish_input(&guest->outer.core, 6);
+        struct dos_console_line *line = vm86.cooked;
+        line->used = process->break_length;
+        memcpy(line->bytes, process->break_line, line->used);
+    }
+    return dos_input_service(guest, function);
 }
 
-static enum dos_callback dos_return_critical(struct vm86_frame *guest)
+/* The separate INT 24h return keeps the trap dispatcher within the BIOS layout. */
+static __attribute__((noinline)) enum dos_callback dos_return_critical(struct vm86_frame *guest)
 {
     struct dos_process *process = vm86.process;
     const struct vm86_frame *caller = &process->critical_caller;
@@ -3122,7 +3717,7 @@ static enum dos_callback dos_return_critical(struct vm86_frame *guest)
     uint16_t error = process->critical_error == DOS_WRITE_FAULT ?
                      DOS_WRITE_FAILED_AFTER_CRITICAL : process->critical_error;
     const uint8_t function = (uint8_t)(frame->eax >> 8);
-    if (function == 0x02 || function == 0x06) {
+    if (function == 0x02 || function == 0x06 || (uint16_t)frame->eax == 0x0c06) {
         process->last_error = error;
         set_byte(&frame->eax, (uint8_t)frame->edx);
     } else {
@@ -3238,7 +3833,10 @@ static bool dos_int21(struct vm86_frame *guest)
     const uint8_t function = (uint8_t)(frame->eax >> 8);
 #ifdef K32_DOS16
     if (process->critical_active && (!function || (function > 0x0c && function != 0x30 && function != 0x59))) {
-        dos_error(frame, 5);
+        /* Reject the nested call without replacing the INT 24h error
+         * that the handler can still inspect through AH=59h. */
+        set_word(&frame->eax, 5);
+        frame->eflags |= CARRY;
         frame->eip = (uint16_t)(frame->eip + 2);
         return false;
     }
@@ -3254,10 +3852,6 @@ static bool dos_int21(struct vm86_frame *guest)
         process->status = function ? (uint8_t)frame->eax : 0;
         return true;
 #ifdef K32_DOS16
-    case 0x01: case 0x07: case 0x08:
-        vm86.input_wait = dos_input_character(frame, function);
-        if (vm86.input_wait) return false;
-        break;
     case 0x02:
         if (dos_print_character(guest)) return false;
         break;
@@ -3281,35 +3875,13 @@ static bool dos_int21(struct vm86_frame *guest)
 #ifdef K32_DOS16
     case 0x0f:
     case 0x10:
-        dos_fcb_lifetime(guest, function == 0x0f);
-        break;
-#ifdef K32_FAT16_JOURNAL
-    case 0x16: {
-        unsigned prefix;
-        unsigned char *record = dos_fcb_record(guest, &prefix);
-        unsigned error = record ? dos_fcb_open(record, true, prefix ? record[-1] : 0) : 5;
-        if (error) process->last_error = error;
-        set_byte(&frame->eax, error ? 0xff : 0);
-        break;
-    }
-#endif
     case 0x11:
-    case 0x12: {
-        uint16_t error = dos_fcb_find(guest, function == 0x11);
-        if (error) process->last_error = error;
-        set_byte(&frame->eax, error ? 0xff : 0);
-        break;
-    }
+    case 0x12:
     case 0x13:
-#ifndef K32_FAT16_JOURNAL
     case 0x16:
-#endif
-    case 0x17: {
-        unsigned error = dos_fcb_mutate(guest, function == 0x17);
-        if (error) process->last_error = error;
-        set_byte(&frame->eax, error ? 0xff : 0);
+    case 0x17:
+        set_byte(&frame->eax, dos_fcb_directory(guest, function));
         break;
-    }
     case 0x14:
     case 0x15:
     case 0x21:
@@ -3395,6 +3967,9 @@ static bool dos_int21(struct vm86_frame *guest)
         else
             set_byte(&frame->eax, 0xff);
         break;
+    case 0x38:
+        dos_country_info(guest, false);
+        break;
     case 0x53:
         dos_convert_bpb(guest);
         break;
@@ -3405,7 +3980,7 @@ static bool dos_int21(struct vm86_frame *guest)
             dos_error(frame, 1);
         break;
     case 0x06:
-        if ((uint8_t)frame->edx == 0xff) (void)dos_input_character(frame, function);
+        if ((uint8_t)frame->edx == 0xff) dos_direct_read(frame);
         else if (dos_print_character(guest)) return false;
         break;
     case 0x25: case 0x35: {
@@ -3469,10 +4044,6 @@ static bool dos_int21(struct vm86_frame *guest)
     case 0x3e:
         dos_close(frame);
         break;
-    case 0x3f:
-        dos_read(guest, &vm86.input_wait);
-        if (vm86.input_wait || process->critical_active) return false;
-        break;
     case 0x40:
         dos_write(guest);
         if (process->critical_active) return false;
@@ -3489,7 +4060,7 @@ static bool dos_int21(struct vm86_frame *guest)
     case 0x44: {
         const uint16_t request = (uint16_t)frame->ecx;
         const uint8_t mode = (uint8_t)frame->eax;
-        if (mode == 0 || mode == 6 || mode == 7 || mode == 0x0a)
+        if (mode <= 1 || mode == 6 || mode == 7 || mode == 0x0a)
             dos_ioctl_handle_info(frame, mode);
         else if (mode == 8 || mode == 9)
             dos_ioctl_drive_info(frame, mode);
@@ -3555,6 +4126,9 @@ static bool dos_int21(struct vm86_frame *guest)
         break;
     case 0x5c:
         dos_lock_record(frame);
+        break;
+    case 0x63:
+        dos_dbcs(guest);
         break;
     case 0x65:
         dos_nls(guest);
@@ -3855,11 +4429,21 @@ int k32_dos16_trap(struct k32_frame *frame, uint32_t cr2)
                 frame->eip == 0 && service == 0x20 &&
                 (sp == caller_sp || sp == caller_sp - 2)));
         const bool critical_return = process->critical_active && opcode == 0xcf;
-        if (critical_return || callback_return || (service == 0x21 && (uint8_t)(frame->eax >> 8) == 0x0b)) {
+        const uint8_t function = (uint8_t)(frame->eax >> 8);
+        const bool input_service = service == 0x21 &&
+            (function == 0x01 || function == 0x07 || function == 0x08 || function == 0x0a ||
+             function == 0x0b || function == 0x0c ||
+             (function == 0x3f && !process->critical_active));
+        if (critical_return || callback_return || input_service) {
             enum dos_callback action = critical_return ? dos_return_critical(guest) :
-                callback_return ? dos_return_break(guest, opcode == 0xcf) : dos_input_status(guest);
+                callback_return ? dos_return_break(guest, opcode == 0xcf) : dos_input_service(guest, function);
             if (action == DOS_CALLBACK_RESUME) return 1;
             if (action == DOS_CALLBACK_EXIT) reason = K32_USER_EXITED;
+            if (action == DOS_CALLBACK_WAIT) {
+                vm86.input_wait = true;
+                vm86.input_frame = *guest;
+                return 2;
+            }
         } else if (opcode == 0xcf && dos_guest_iret(guest)) {
             return 1;
         } else
@@ -3876,15 +4460,7 @@ int k32_dos16_trap(struct k32_frame *frame, uint32_t cr2)
 #endif
                 reason = K32_USER_EXITED;
             } else if (service == 0x21) {
-                if (!dos_int21(guest)) {
-#ifdef K32_DOS16
-                    if (vm86.input_wait) {
-                        vm86.input_frame = *guest;
-                        return 2;
-                    }
-#endif
-                    return 1;
-                }
+                if (!dos_int21(guest)) return 1;
                 reason = K32_USER_EXITED;
             } else if (dos_local_interrupt(guest, service)) {
                 return 1;
@@ -3970,6 +4546,13 @@ int k32_dos16_run(struct k_pmm *pmm, const struct k_hal *hal, uintptr_t stack_to
     vm86.parent.mcb_page = hal->phys_to_virt(vm86.parent.mcb_physical);
     if (!vm86.parent.mcb_page) { error = K_EFAULT; goto free; }
 #endif
+#ifdef K32_DOS16
+    vm86.country = 1;
+    /* The foreground launch frame lives across guest execution and input waits.
+     * Trap handlers run on the distinct privilege-transition stack. */
+    struct dos_console_line cooked = {0};
+    vm86.cooked = &cooked;
+#endif
     map_guest(table, &vm86.parent, true);
     const uint16_t load_segment = GUEST_SEGMENT + K32_MZ_PSP_BYTES / 16;
     if (mz) {
@@ -3979,8 +4562,10 @@ int k32_dos16_run(struct k_pmm *pmm, const struct k_hal *hal, uintptr_t stack_to
         stage_com(&vm86.parent, GUEST_SEGMENT, request);
     }
 #ifdef K32_DOS16
-    vm86.standard_input = (struct dos_file){.kind = DOS_FILE_CONSOLE, .access = DOS_READ_ONLY};
-    vm86.standard_output = (struct dos_file){.kind = DOS_FILE_CONSOLE, .access = DOS_WRITE_ONLY};
+    vm86.standard_input = (struct dos_file){.kind = DOS_FILE_CONSOLE, .access = DOS_READ_ONLY,
+                                           .console_mode = DOS_CON_BOOT};
+    vm86.standard_output = (struct dos_file){.kind = DOS_FILE_CONSOLE, .access = DOS_WRITE_ONLY,
+                                            .console_mode = DOS_CON_BOOT};
     dos_bind_handle(&vm86.parent, DOS_STDIN, &vm86.standard_input);
     dos_bind_handle(&vm86.parent, DOS_STDOUT, &vm86.standard_output);
     dos_bind_handle(&vm86.parent, DOS_STDERR, &vm86.standard_output);
@@ -4044,6 +4629,7 @@ int k32_dos16_run(struct k_pmm *pmm, const struct k_hal *hal, uintptr_t stack_to
     drop_child();
     drop_jft(&vm86.parent);
     if (vm86.sft && k_pages_free(pmm, vm86.sft_physical, SFT_PAGES)) __builtin_trap();
+    if (vm86.nls && k_pages_free(pmm, vm86.nls_physical, 1)) __builtin_trap();
 #endif
     memset(&vm86, 0, sizeof(vm86));
 free:

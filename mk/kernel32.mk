@@ -23,7 +23,7 @@ K32_RELEASE_SRC := $(K32_CONSUMER_SRC) third_party/tinf/tinflate.c kernel/platfo
 	kernel/portable/native32/startup.c sdk/native32/libc/udiv64.c \
 	$(addprefix third_party/picolibc/string/,memcpy.c memmove.c memcmp.c strcmp.c strcpy.c)
 K32_ENTRY_SRC := $(addprefix kernel/platform/i386/,consumer_entry.S exception_entry.S)
-K32_RELEASE_ASM := $(K32_ENTRY_SRC) $(addprefix kernel/platform/i386/,user_entry.S user_fixture.S)
+K32_RELEASE_ASM := $(K32_ENTRY_SRC) $(addprefix kernel/platform/i386/,user_entry.S user_fixture.S dos_nls.S)
 K32_RELEASE_OBJECTS := $(addprefix $(K32_BUILD)/,$(K32_RELEASE_SRC:.c=.o) $(K32_RELEASE_ASM:.S=.o))
 K32_FALLBACK_OBJECTS := $(addprefix $(K32_FALLBACK)/,$(K32_CONSUMER_SRC:.c=.o) $(K32_ENTRY_SRC:.S=.o))
 

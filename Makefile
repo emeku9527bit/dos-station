@@ -54,7 +54,8 @@ $(K32_BUILD)/test-apps32.img: $(K32_BUILD)/HELLO.COM $(MEDIA_INPUTS)
 
 $(K32_BUILD)/HELLO.COM: tests/fixtures/dos16/hello.S
 $(K32_BUILD)/STDEXEC.COM: tests/fixtures/dos16/stdin_exec.S
-$(K32_BUILD)/HELLO.COM $(K32_BUILD)/STDEXEC.COM:
+$(K32_BUILD)/CONBREAK.COM: tests/fixtures/dos16/console_break.S
+$(K32_BUILD)/HELLO.COM $(K32_BUILD)/STDEXEC.COM $(K32_BUILD)/CONBREAK.COM:
 	@mkdir -p "$(@D)"
 	$(AS) --32 "$<" -o "$(@:.COM=.o)"
 	$(LD) -m elf_i386 -Ttext 0x100 --oformat binary -e _start -o "$@" "$(@:.COM=.o)"
@@ -72,5 +73,6 @@ $(ISO) $(TEST_ISO): $(K32_BUILD)/kernel.elf $(K32_FALLBACK)/kernel.elf $(MEDIA_T
 audit: $(ISO)
 	$(PYTHON) tools/station_media.py audit "$(XORRISO)" "$(ISO)"
 
-test: audit $(TEST_ISO) $(K32_BUILD)/STDEXEC.COM
-	$(PYTHON) tools/test_station.py "$(QEMU)" "$(TEST_ISO)" --check-com --dos-exec "$(K32_BUILD)/STDEXEC.COM"
+test: audit $(TEST_ISO) $(K32_BUILD)/STDEXEC.COM $(K32_BUILD)/CONBREAK.COM
+	$(PYTHON) tools/test_station.py "$(QEMU)" "$(TEST_ISO)" --check-com \
+		--dos-exec "$(K32_BUILD)/STDEXEC.COM" --dos-console "$(K32_BUILD)/CONBREAK.COM"

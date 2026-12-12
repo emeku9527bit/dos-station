@@ -25,8 +25,8 @@ bool bsd_dos_mcb_valid(const struct bsd_dos_mcb_arena *arena);
 int bsd_dos_mcb_allocate(struct bsd_dos_mcb_arena *arena, uint16_t paragraphs,
                          uint16_t strategy, uint16_t *segment, uint16_t *largest);
 int bsd_dos_mcb_free(struct bsd_dos_mcb_arena *arena, uint16_t segment);
-/* Failed growth can consume adjacent free paragraphs; changed reports that
- * side effect even when the returned error is BSD_DOS_MCB_NO_MEMORY. */
+/* A failed resize preserves the arena. On BSD_DOS_MCB_NO_MEMORY,
+ * largest gives the capacity at segment. changed reports a committed resize. */
 int bsd_dos_mcb_resize(struct bsd_dos_mcb_arena *arena, uint16_t segment,
                        uint16_t paragraphs, uint16_t *largest, bool *changed);
 /* first_header is the separate paragraph immediately before PSP:0000;

@@ -407,7 +407,7 @@ def mz_fixture(payload, *, minimum=16, overlay=0):
                        minimum, 0xffff, 0, 0x100, 0, 0, 0, 28, overlay).ljust(header, b'\0') + payload
 
 
-def check_dos_disk(qemu, iso, cpu, directory, dos_exec):
+def check_dos_disk(qemu, iso, cpu, directory, dos_exec, dos_console=None):
     game = JOGO.read_bytes()
     assert hashlib.sha256(game).hexdigest() == JOGO_SHA256
     files = station_files(iso.parent / 'apps')
@@ -430,6 +430,8 @@ def check_dos_disk(qemu, iso, cpu, directory, dos_exec):
     if dos_exec:
         files['STDEXEC.COM'] = files['STDCHILD.COM'] = dos_exec.read_bytes()
         files['STDCHAIN.BIN'] = b'ABCDE'
+    if dos_console:
+        files['CONBREAK.COM'] = dos_console.read_bytes()
     disk = directory / 'game.img'
     disk.write_bytes(build_volume(files, image(journal=2))[0])
     with boot(qemu, iso, cpu, directory, disk) as guest:
@@ -446,6 +448,15 @@ def check_dos_disk(qemu, iso, cpu, directory, dos_exec):
                 output = guest.command(r'DOS B:\STDEXEC.COM')
                 assert b'EXIT status=113 ' in output, output
             print(f'{cpu}: VM86 PSP resize and two COM children sharing redirected stdin, repeated')
+        if dos_console:
+            guest.serial.sendall(b'DOS B:\\CONBREAK.COM\r')
+            guest.wait_serial(b'BREAK READY\r\n')
+            # Keep the program waiting beyond the normal COM execution budget.
+            time.sleep(1)
+            guest.serial.sendall(b'A\x03B\r')
+            output = guest.wait_serial(PROMPT)
+            assert b'AB\r\n' in output and b'EXIT status=113 ' in output, output
+            print(f'{cpu}: VM86 CON waits for input and preserves the edited line through INT 23h')
         start = r'OPEN B:\JOGO.EXE' if cpu == '486' else r'RUN B:\OML.ELF B:\JOGO.EXE'
         guest.serial.sendall(start.encode('ascii') + b'\r')
         assert b'JOGO DA VELHA - 8086' in guest.wait_serial(b'Opcao: ')
@@ -576,6 +587,7 @@ def main():
     parser.add_argument('iso', type=Path)
     parser.add_argument('--check-com', action='store_true', help='check HELLO.COM from the ISO volume')
     parser.add_argument('--dos-exec', type=Path, help='check the VM86 EXEC and stdin fixture on the data disk')
+    parser.add_argument('--dos-console', type=Path, help='check VM86 CON editing and the INT 23h callback')
     args = parser.parse_args()
     for cpu in CPUS:
         with TemporaryDirectory(prefix=f'dos-station-{cpu}-') as work:
@@ -595,7 +607,7 @@ def main():
             check_av1_pcm(args.qemu, args.iso, cpu, Path(work))
             check_startup_data_disk(args.qemu, args.iso, cpu, Path(work))
             check_trust(args.qemu, args.iso, cpu, Path(work))
-            check_dos_disk(args.qemu, args.iso, cpu, Path(work), args.dos_exec)
+            check_dos_disk(args.qemu, args.iso, cpu, Path(work), args.dos_exec, args.dos_console)
 
 
 if __name__ == '__main__':

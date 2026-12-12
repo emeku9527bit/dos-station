@@ -911,12 +911,23 @@ static bool live_ref(const struct k_fat *f,const struct k_fat_ref *reference) {
          active(entry) && !(entry[11]&0x10);
 }
 
-int k_fat_stat_ref(struct k_fat *f,const struct k_fat_ref *reference,struct k_fat_info *out) {
+static void copy_short_key(unsigned char key[11],const unsigned char *entry) {
+  memcpy(key,entry,11);
+  if (key[0]==5) key[0]=0xe5;
+}
+
+int k_fat_stat_ref_named(struct k_fat *f,const struct k_fat_ref *reference,struct k_fat_info *out,
+                         unsigned char key[11]) {
   int e=lock(f);if (e) return e;
   if (!reference || !out) return done(f,K_EINVAL);
   if (!live_ref(f,reference)) return done(f,K_ESTALE);
   file_info(f,reference->slot,out);
+  if (key) copy_short_key(key,file_entry(f,reference->slot));
   return done(f,K_OK);
+}
+
+int k_fat_stat_ref(struct k_fat *f,const struct k_fat_ref *reference,struct k_fat_info *out) {
+  return k_fat_stat_ref_named(f,reference,out,NULL);
 }
 
 static uint32_t nth(struct k_fat *f,uint32_t c,uint32_t n) {
@@ -1712,8 +1723,7 @@ int k_fat_dir_next_entry(struct k_fat *f,uint64_t generation,uint16_t directory,
     out->size=r32(entry+28);
     out->write_time=r16(entry+22);
     out->write_date=r16(entry+24);
-    memcpy(out->short_key,entry,sizeof(out->short_key));
-    if (out->short_key[0]==5) out->short_key[0]=0xe5;
+    copy_short_key(out->short_key,entry);
     out->name_bytes=fat_format_name83(entry,out->name);
     if (raw) memcpy(raw,entry,32);
     return done(f,K_OK);
